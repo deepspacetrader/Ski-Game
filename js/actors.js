@@ -391,23 +391,26 @@ export class NPC {
     const heading = Math.atan2(_tan.x + px * this.latVel * 0.3, _tan.z + pz * this.latVel * 0.3);
     this.mesh.rotation.y = heading;
 
-    // align NPC skis to slope pitch
+    // align NPC skis flush with terrain slope pitch and cross-slope roll
     const n = normalAt(wx, wz);
     const fwdX = Math.sin(heading), fwdZ = Math.cos(heading);
-    const slopeSin = -(n.x * fwdX + n.z * fwdZ);
-    this.slopeGroup.rotation.x = Math.asin(THREE.MathUtils.clamp(slopeSin, -0.8, 0.8));
+    const rightX = Math.cos(heading), rightZ = -Math.sin(heading);
+    const nFwd = n.x * fwdX + n.z * fwdZ;
+    const nRight = n.x * rightX + n.z * rightZ;
+    this.slopeGroup.rotation.x = Math.atan2(nFwd, n.y);
+    this.slopeGroup.rotation.z = -Math.atan2(nRight, n.y);
 
     const lean = THREE.MathUtils.clamp(-this.latVel * 0.25 - this.speed * 0.004 * Math.sign(this.latVel || 1), -0.5, 0.5);
     this.body.rotation.z = lean;
     this.parts.skiL.rotation.z = lean * 0.5;
     this.parts.skiR.rotation.z = lean * 0.5;
 
-    const tuck = THREE.MathUtils.clamp(this.speed / this.maxSpeed - 0.45, 0, 1) * 0.55;
-    this.upperBody.rotation.x = tuck;
-    this.parts.legL.rotation.x = -tuck * 0.65;
-    this.parts.legR.rotation.x = -tuck * 0.65;
-    this.parts.kneeL.rotation.x = tuck * 1.1;
-    this.parts.kneeR.rotation.x = tuck * 1.1;
+    const tuck = THREE.MathUtils.clamp(this.speed / this.maxSpeed - 0.35, 0, 1) * 0.55;
+    this.upperBody.rotation.x = 0.22 + tuck;
+    this.parts.legL.rotation.x = -(0.18 + tuck * 0.6);
+    this.parts.legR.rotation.x = -(0.18 + tuck * 0.6);
+    this.parts.kneeL.rotation.x = 0.34 + tuck * 1.1;
+    this.parts.kneeR.rotation.x = 0.34 + tuck * 1.1;
 
     if (this.s >= this.length - 1) this.finished = true;
   }

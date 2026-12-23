@@ -1,5 +1,5 @@
 import * as THREE from '../vendor/three.module.js';
-import { parkMask, jumpDelta, PIPE } from './parkdef.js';
+import { parkMask, jumpDelta, pipeInfo, PIPE, slalomMask } from './parkdef.js';
 
 // World bounds: x in [-600,600], z in [-800,800]. Downhill is +z.
 // Camera looks +z, so the player's LEFT is world +x.
@@ -48,10 +48,8 @@ function gauss(x, z, p) {
 
 export function baseHeight(x, z, detail = 1) {
   const t = clamp((z + 800) / 1600, 0, 1);
-  // gentle mountain: ~400m at top rolling down to ~12m at base
   let h = 400 * Math.pow(1 - t, 1.02) + 12;
   for (const p of PEAKS) h += gauss(x, z, p);
-  // rolling ridges & hills
   h += (fbm(x * 0.006 + 7.3, z * 0.006 - 2.1, 4) - 0.5) * 44 * (0.4 + 0.6 * Math.sin(t * Math.PI)) * detail;
   h += (vnoise(x * 0.022, z * 0.022) - 0.5) * 8 * detail;
   return h;
@@ -68,8 +66,8 @@ const COURSE_XZ = (() => {
     const t = i / N;
     const z = -640 + t * 1422;
     const taper = Math.pow(Math.sin(Math.PI * t), 0.7);
-    let x = -(30 + 40 * Math.sin(i * 0.72) * taper);
-    x = Math.min(x, -16); // stay cleanly clear of the lift line
+    let x = -(70 + 34 * Math.sin(i * 0.72) * taper);
+    x = Math.min(x, -56); // stay well clear of the lift corridor & its terrain bench
     pts.push([x, z]);
   }
   return pts;
@@ -119,13 +117,11 @@ export function courseInfoAt(x, z) {
   return r;
 }
 
-// gentle roller bumps on the course + freeride rollers for natural air
 function courseBumps(x, z) {
   return (vnoise(x * 0.11 + 3.7, z * 0.11 - 1.2) - 0.5) * 1.5 *
          (0.5 + 0.5 * Math.sin(x * 0.04 + z * 0.025));
 }
 
-// distance to connector trail from top lift unload zone (0, -685) -> Start Gate (COURSE.pts[2])
 function connectorMask(x, z) {
   const ax = 0, az = -685;
   const bx = COURSE.pts[2].x, bz = COURSE.pts[2].z;
@@ -137,65 +133,75 @@ function connectorMask(x, z) {
   return 1 - smooth(12, 26, d);
 }
 
-export function carvedHeight(x, z) {
+// Smooth lift-corridor terrain height at z so sides of the lift aren't steep cliffs
+export function liftCorridorY(z) {
+  return baseHeight(2.3, z, 0.10);
+}
+
+// Terrain height WITHOUT jump kickers (jump kickers are rendered as crisp 3D park meshes + added in heightAt)
+export function carvedBaseHeight(x, z) {
   let h = baseHeight(x, z);
+
   const ci = courseInfoAt(x, z);
   if (ci.mask > 0) {
     const edge = Math.min(ci.d / COURSE.width, 1) * 1.6 * smooth(COURSE.width * 0.55, COURSE.width, ci.d);
     const ch = ci.y + edge + courseBumps(x, z) * 0.45 * ci.mask;
     h = h * (1 - ci.mask) + ch * ci.mask;
   }
-  // natural ski rollers/kickers on the freeride side (x > 25)
-  if (x > 25 && z > -500 && z < 650) {
+
+  // natural ski rollers on the outer freeride side (x > 350)
+  if (x > 350 && z > -500 && z < 650) {
     const roller = Math.max(0, Math.sin(z * 0.032) - 0.65) * 2.8;
-    h += roller * smooth(25, 65, x);
+    h += roller * smooth(350, 390, x);
   }
-  // terrain park: smooth groomed floor, half-pipe, and jump kickers
+
+  // terrain park: smooth groomed floor + symmetric level U-shaped half-pipe
   const pm = parkMask(x, z);
   if (pm > 0.001) {
-    const k = pm * 0.92;
-    h = h * (1 - k) + baseHeight(x, z, 0.12) * k;
-    h += jumpDelta(x, z);
-    const pu = (x - PIPE.xc) / PIPE.halfW;
-    const az = Math.abs(pu);
-    if (az < 1.3) {
-      const pz = smooth(PIPE.z0 - 50, PIPE.z0 + 40, z) * (1 - smooth(PIPE.z1 - 40, PIPE.z1 + 50, z));
-      if (pz > 0) {
-        const eu = Math.min(az, 1);
-        // wall-top height blends between the left and right edge terrain so
-        // both sides of the pipe rise to meet the snow symmetrically
-        const edgeYL = baseHeight(PIPE.xc - PIPE.halfW, z, 0.12);
-        const edgeYR = baseHeight(PIPE.xc + PIPE.halfW, z, 0.12);
-        const edgeY = edgeYL + (edgeYR - edgeYL) * (pu * 0.5 + 0.5);
-        const surf = edgeY - PIPE.depth * (0.5 + 0.5 * Math.cos(Math.PI * eu));
-        const m = pz * (1 - smooth(1.0, 1.3, az));
-        h = h * (1 - m) + surf * m;
-      }
+    const k = pm * 0.94;
+    h = h * (1 - k) + baseHeight(x, z, 0.10) * k;
+    const pi = pipeInfo(x, z);
+    if (pi.mask > 0.001) {
+      const rimY = baseHeight(PIPE.xc, z, 0.10) + 1.0;
+      const surf = rimY + pi.offset;
+      h = h * (1 - pi.mask) + surf * pi.mask;
     }
   }
-  // bottom lift station: wide, smooth apron that follows the mountain —
-  // smoothed natural terrain, or the race corridor where it passes through,
-  // so it blends into the hillside instead of cliff-ing
+
+  // Wide, gently graded corridor along the chairlift (x around 2.3) — applied after course/park
+  // so neither the race course ridge nor hillside noise creates steep side drops or bumps under the lift
+  if (z > -755 && z < 775) {
+    const ld = Math.abs(x - 2.3);
+    if (ld < 30) {
+      const lm = 1 - smooth(12, 30, ld);
+      const ly = liftCorridorY(z);
+      h = h * (1 - lm) + ly * lm;
+    }
+  }
+
+  // bottom lift station wide smooth apron
   const ed = Math.hypot(x / 125, (z - 752) / 115);
   if (ed < 1) {
     const m = 1 - smooth(0.45, 1.0, ed);
-    let apronY = baseHeight(x, z, 0.12);
-    if (ci.mask > 0) apronY = apronY * (1 - ci.mask) + ci.y * ci.mask;
+    let apronY = baseHeight(x, z, 0.10);
+    if (ci.mask > 0 && x < -12) apronY = apronY * (1 - ci.mask) + ci.y * ci.mask;
     h = h * (1 - m) + apronY * m;
   }
-  // flat pad under the bottom lift station so the platform sits level
-  const sd = Math.hypot((x - 2.3) / 15, (z - 752) / 13);
+  const sd = Math.hypot((x - 2.3) / 16, (z - 752) / 14);
   if (sd < 1) {
     const m = 1 - smooth(0.55, 1.0, sd);
-    // match the apron target at the station: smoothed terrain, course height inside corridor
-    const cs = courseInfoAt(2.3, 752);
-    let padY = baseHeight(2.3, 752, 0.12);
-    if (cs.mask > 0) padY = padY * (1 - cs.mask) + cs.y * cs.mask;
-    h = h * (1 - m) + padY * m;
+    h = h * (1 - m) + liftCorridorY(752) * m;
   }
-  const ts = Math.hypot(x, z + 728);
-  if (ts < 55) h = h * (1 - smooth(55, 22, ts)) + baseHeight(0, -728) * smooth(55, 22, ts);
+  const ts = Math.hypot((x - 2.3) / 48, (z + 728) / 42);
+  if (ts < 1) {
+    const m = 1 - smooth(0.42, 1.0, ts);
+    h = h * (1 - m) + liftCorridorY(-728) * m;
+  }
   return h;
+}
+
+export function carvedHeight(x, z) {
+  return carvedBaseHeight(x, z) + jumpDelta(x, z);
 }
 
 // ---------- procedural snow micro-texture ----------
@@ -206,7 +212,6 @@ function makeSnowTextures() {
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, 256, 256);
 
-  // subtle snow grain + wind-blown sparkle
   const img = ctx.getImageData(0, 0, 256, 256);
   const d = img.data;
   let s = 918273;
@@ -220,7 +225,6 @@ function makeSnowTextures() {
   }
   ctx.putImageData(img, 0, 0);
 
-  // subtle groomed corduroy lines along Z
   ctx.strokeStyle = 'rgba(210, 225, 242, 0.25)';
   ctx.lineWidth = 1;
   for (let x = 0; x < 256; x += 6) {
@@ -238,7 +242,7 @@ function makeSnowTextures() {
 }
 
 // ---------- grid ----------
-const NX = 281, NZ = 421;
+const NX = 301, NZ = 441;
 const X0 = BOUNDS.minX, X1 = BOUNDS.maxX, Z0 = BOUNDS.minZ, Z1 = BOUNDS.maxZ;
 const DX = (X1 - X0) / (NX - 1), DZ = (Z1 - Z0) / (NZ - 1);
 
@@ -253,7 +257,7 @@ export function buildTerrain(scene) {
   for (let iz = 0; iz < NZ; iz++) {
     for (let ix = 0; ix < NX; ix++) {
       const x = X0 + ix * DX, z = Z0 + iz * DZ;
-      const h = carvedHeight(x, z);
+      const h = carvedBaseHeight(x, z);
       const idx = iz * NX + ix;
       heightGrid[idx] = h;
       positions[idx * 3] = x;
@@ -268,7 +272,8 @@ export function buildTerrain(scene) {
   const shadeCol = new THREE.Color(0xd5e3f4);
   const courseCol = new THREE.Color(0xe3edf8);
   const dyeBlueCol = new THREE.Color(0x88b4e3);
-  const parkCol = new THREE.Color(0xcfe0f2);
+  const parkCol = new THREE.Color(0xd3e4f6);
+  const pipeWallCol = new THREE.Color(0xa6c8ea);
   const rockCol = new THREE.Color(0x4b5563);
   const c = new THREE.Color();
 
@@ -277,7 +282,6 @@ export function buildTerrain(scene) {
       const x = X0 + ix * DX, z = Z0 + iz * DZ;
       const idx = iz * NX + ix;
 
-      // finite difference slope for alpine rock cliff shading
       const iL = iz * NX + Math.max(0, ix - 1);
       const iR = iz * NX + Math.min(NX - 1, ix + 1);
       const iD = Math.max(0, iz - 1) * NX + ix;
@@ -292,24 +296,26 @@ export function buildTerrain(scene) {
 
       c.copy(snowCol).lerp(shadeCol, n * 0.65);
 
-      // groomed race course + connector
       const pisteMask = Math.max(ci.mask, conn * 0.8);
       if (pisteMask > 0.04) {
         c.lerp(courseCol, pisteMask * 0.65);
       }
 
-      // terrain park gets a slightly icier groomed tint
       const pm = parkMask(x, z);
       if (pm > 0.05) c.lerp(parkCol, pm * 0.4);
 
-      // World-Cup-style blue dye boundary line along edge of groomed course
+      const pi = pipeInfo(x, z);
+      if (pi.mask > 0.1) {
+        const wallHighlight = smooth(0.3, 1.0, Math.abs(x - PIPE.xc) / PIPE.halfW);
+        c.lerp(pipeWallCol, pi.mask * wallHighlight * 0.55);
+      }
+
       if (ci.seg >= 2 && ci.seg <= SEGS.length - 2) {
         const edgeBand = Math.exp(-Math.pow((ci.d - COURSE.width * 0.56) / 1.8, 2));
         if (edgeBand > 0.08) c.lerp(dyeBlueCol, edgeBand * 0.45);
       }
 
-      // exposed alpine granite/slate on very steep mountain faces (off-course)
-      const rockMask = smooth(0.68, 1.05, slope) * (1 - pisteMask * 0.9);
+      const rockMask = smooth(0.68, 1.05, slope) * (1 - pisteMask * 0.9) * (1 - pm * 0.95);
       if (rockMask > 0.01) {
         c.lerp(rockCol, rockMask * 0.82);
       }
@@ -355,7 +361,7 @@ export function buildTerrain(scene) {
   return mesh;
 }
 
-export function heightAt(x, z) {
+export function gridHeightAt(x, z) {
   const fx = clamp((x - X0) / DX, 0, NX - 1.001);
   const fz = clamp((z - Z0) / DZ, 0, NZ - 1.001);
   const ix = Math.floor(fx), iz = Math.floor(fz);
@@ -366,8 +372,17 @@ export function heightAt(x, z) {
   return (h00 * (1 - ux) + h10 * ux) * (1 - uz) + (h01 * (1 - ux) + h11 * ux) * uz;
 }
 
+export function heightAt(x, z) {
+  const base = gridHeightAt(x, z);
+  // Fast analytical jump height evaluation so kicker lips are razor-sharp
+  if (x > -2 && x < 355 && z > -705 && z < 560) {
+    return base + jumpDelta(x, z);
+  }
+  return base;
+}
+
 export function normalAt(x, z) {
-  const e = 2.0;
+  const e = 1.2;
   const hl = heightAt(x - e, z), hr = heightAt(x + e, z);
   const hd = heightAt(x, z - e), hu = heightAt(x, z + e);
   const n = new THREE.Vector3(hl - hr, 2 * e, hd - hu);
@@ -379,8 +394,9 @@ export function onCourse(x, z) {
   return ci.mask > 0.35;
 }
 
-// ---------- trees & boulders ----------
+// ---------- trees, rocks, and solid building boxes ----------
 export const trees = [];
+export const solidBoxes = [];
 
 function buildTrees(scene) {
   const trunkGeo = new THREE.CylinderGeometry(0.22, 0.42, 3.2, 6);
@@ -407,8 +423,9 @@ function buildTrees(scene) {
     const ci = courseInfoAt(x, z);
     if (ci.mask > 0 && ci.d < COURSE.width * 0.72 + 10) continue;
     if (connectorMask(x, z) > 0.15) continue;
-    if (parkMask(x, z) > 0.35) continue; // terrain park is clear-cut
-    if (Math.abs(x) < 16 && z > -735 && z < 755) continue; // lift corridor
+    if (parkMask(x, z) > 0.35) continue;
+    if (slalomMask(x, z) > 0.3) continue; // slalom course is clear
+    if (Math.abs(x - 2.3) < 20 && z > -735 && z < 755) continue; // lift corridor
     if (Math.hypot(x, z + 728) < 55 || Math.hypot(x / 125, (z - 752) / 115) < 1.05) continue;
     const h = heightAt(x, z);
     if (h < 28) continue;
@@ -464,13 +481,14 @@ function buildRocks(scene) {
     const ci = courseInfoAt(x, z);
     if (ci.mask > 0.01 || ci.d < COURSE.width + 12) continue;
     if (connectorMask(x, z) > 0.05) continue;
-    if (Math.abs(x) < 18) continue;
-    if (parkMask(x, z) > 0.35) continue; // terrain park is clear-cut
-    if (Math.hypot(x / 125, (z - 752) / 115) < 1.05) continue; // keep base apron clear
+    if (Math.abs(x - 2.3) < 22) continue;
+    if (parkMask(x, z) > 0.35) continue;
+    if (slalomMask(x, z) > 0.3) continue;
+    if (Math.hypot(x / 125, (z - 752) / 115) < 1.05) continue;
     const h = heightAt(x, z);
     const s = 0.7 + rnd() * 1.9;
     spots.push({ x, z, y: h - 0.3 * s, s, rx: rnd() * Math.PI, ry: rnd() * Math.PI });
-    trees.push({ x, z, r: 1.15 * s, top: h + 0.9 * s }); // rocks also collide, but you can clear them airborne
+    trees.push({ x, z, r: 1.15 * s, top: h + 0.9 * s });
   }
   const n = spots.length;
   const im = new THREE.InstancedMesh(rockGeo, rockMat, n);
@@ -493,6 +511,7 @@ function buildRocks(scene) {
 function buildBaseChalet(scene) {
   const g = new THREE.Group();
   const x = 36, z = 758;
+  const rotY = -0.35;
   const y = heightAt(x, z);
 
   const woodMat = new THREE.MeshStandardMaterial({ color: 0x6d472c, roughness: 0.9 });
@@ -508,7 +527,6 @@ function buildBaseChalet(scene) {
   const cabin = new THREE.Mesh(new THREE.BoxGeometry(17.4, 4.4, 12.4), woodMat);
   cabin.position.y = 4.4;
 
-  // pitched roof
   const roofL = new THREE.Mesh(new THREE.BoxGeometry(19.6, 0.35, 8.2), roofMat);
   roofL.position.set(0, 8.1, -3.1);
   roofL.rotation.x = -0.46;
@@ -523,19 +541,26 @@ function buildBaseChalet(scene) {
   snowR.position.set(0, 8.4, 3.1);
   snowR.rotation.x = 0.46;
 
-  // warm windows facing slope (-z)
   for (const wx of [-5.2, 0, 5.2]) {
     const win = new THREE.Mesh(new THREE.BoxGeometry(2.4, 1.8, 0.2), winMat);
     win.position.set(wx, 4.6, -6.25);
     g.add(win);
   }
-  // chimney
   const chim = new THREE.Mesh(new THREE.BoxGeometry(1.3, 4.0, 1.3), stoneMat);
   chim.position.set(-5.5, 9.2, 1.2);
 
   g.add(base, cabin, roofL, snowL, roofR, snowR, chim);
   g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
   g.position.set(x, y - 0.3, z);
-  g.rotation.y = -0.35;
+  g.rotation.y = rotY;
   scene.add(g);
+
+  // Register solid collision box so skier cannot pass through the building
+  solidBoxes.push({
+    x, z,
+    hx: 9.0, hz: 6.5,
+    cos: Math.cos(rotY), sin: Math.sin(rotY),
+    topY: y + 9.2,
+    name: 'chalet',
+  });
 }

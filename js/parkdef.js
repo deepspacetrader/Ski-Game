@@ -13,33 +13,50 @@ export function parkMask(x, z) {
   return 1 - smooth(0.8, 1.0, ed);
 }
 
-// long half-pipe running downhill (+z) through the middle of the park
-export const PIPE = { xc: 205, halfW: 12, depth: 3.0, z0: -300, z1: 540 };
+// long symmetric half-pipe running downhill (+z) through the middle of the park
+export const PIPE = { xc: 205, halfW: 12.1, depth: 4.85, z0: -320, z1: 540 };
+
+// Returns { mask, delta } where delta is relative to the level pipe rim at baseHeight(PIPE.xc, z)
+export function pipeInfo(x, z) {
+  const pu = (x - PIPE.xc) / PIPE.halfW;
+  const az = Math.abs(pu);
+  if (az >= 1.35) return { mask: 0, offset: 0 };
+  const pz = smooth(PIPE.z0 - 45, PIPE.z0 + 35, z) * (1 - smooth(PIPE.z1 - 35, PIPE.z1 + 45, z));
+  if (pz <= 0) return { mask: 0, offset: 0 };
+  const eu = Math.min(az, 1);
+  // Crisp U-shaped snow half-pipe wall profile (narrow flat bottom + steep curved transition walls)
+  const wall = eu < 0.20 ? 0 : Math.pow((eu - 0.20) / 0.80, 2.47);
+  const offset = -PIPE.depth * (1 - wall);
+  const mask = pz * (1 - smooth(1.0, 1.35, az));
+  return { mask, offset };
+}
 
 // kickers: ramp starts at z0, lip at z0+len, h = lip height, w = width, len = ramp length
 export const JUMPS = [
-  { x: 110, z0: -200, h: 1.6, w: 10, len: 12 },
-  { x: 150, z0: -80,  h: 2.4, w: 12, len: 15 },
-  { x: 95,  z0: 60,   h: 1.3, w: 8,  len: 10 },
-  { x: 170, z0: 180,  h: 3.0, w: 14, len: 18 },
-  { x: 120, z0: 320,  h: 1.8, w: 10, len: 13 },
-  { x: 80,  z0: 460,  h: 2.2, w: 11, len: 14 },
-  { x: 260, z0: -160, h: 1.5, w: 9,  len: 11 },
-  { x: 300, z0: 0,    h: 2.0, w: 12, len: 14 },
-  { x: 240, z0: 140,  h: 1.2, w: 8,  len: 9 },
-  { x: 290, z0: 280,  h: 2.8, w: 15, len: 17 },
-  { x: 250, z0: 420,  h: 1.6, w: 10, len: 12 },
-  { x: 310, z0: 520,  h: 2.4, w: 12, len: 15 },
+  { x: 110, z0: -200, h: 2.1, w: 10, len: 12 },
+  { x: 150, z0: -80,  h: 2.8, w: 12, len: 15 },
+  { x: 95,  z0: 60,   h: 1.8, w: 9,  len: 10 },
+  { x: 170, z0: 180,  h: 3.4, w: 14, len: 17 },
+  { x: 120, z0: 320,  h: 2.2, w: 10, len: 13 },
+  { x: 80,  z0: 460,  h: 2.6, w: 11, len: 14 },
+  { x: 260, z0: -160, h: 2.0, w: 10, len: 11 },
+  { x: 300, z0: 0,    h: 2.5, w: 12, len: 14 },
+  { x: 240, z0: 140,  h: 1.7, w: 9,  len: 9 },
+  { x: 290, z0: 280,  h: 3.2, w: 15, len: 17 },
+  { x: 250, z0: 420,  h: 2.1, w: 10, len: 12 },
+  { x: 310, z0: 520,  h: 2.8, w: 12, len: 15 },
   // second wave
-  { x: 130, z0: -330, h: 2.0, w: 10, len: 13 },
-  { x: 60,  z0: -60,  h: 1.7, w: 9,  len: 12 },
-  { x: 70,  z0: 170,  h: 2.6, w: 12, len: 16 },
-  { x: 180, z0: -20,  h: 1.4, w: 8,  len: 10 },
-  { x: 230, z0: -70,  h: 1.8, w: 10, len: 12 },
-  { x: 280, z0: 110,  h: 1.3, w: 8,  len: 9 },
-  { x: 320, z0: 210,  h: 2.2, w: 11, len: 14 },
-  { x: 140, z0: 490,  h: 1.5, w: 9,  len: 11 },
-  { x: 270, z0: 490,  h: 1.9, w: 10, len: 12 },
+  { x: 130, z0: -330, h: 2.3, w: 10, len: 13 },
+  { x: 60,  z0: -60,  h: 2.1, w: 10, len: 12 },
+  { x: 70,  z0: 170,  h: 2.9, w: 12, len: 16 },
+  { x: 180, z0: -20,  h: 1.9, w: 9,  len: 10 },
+  { x: 230, z0: -70,  h: 2.2, w: 10, len: 12 },
+  { x: 280, z0: 110,  h: 1.8, w: 9,  len: 10 },
+  { x: 320, z0: 210,  h: 2.6, w: 11, len: 14 },
+  { x: 140, z0: 490,  h: 2.0, w: 10, len: 11 },
+  { x: 270, z0: 490,  h: 2.3, w: 10, len: 12 },
+  // lift-cable step-up kicker near top unload so players can launch directly onto the return cable (x=4.6)
+  { x: 4.6, z0: -696, h: 3.5, w: 6.5, len: 11, isLiftKicker: true },
 ];
 
 // additive height contribution of all jump kickers at (x, z)
@@ -49,14 +66,38 @@ export function jumpDelta(x, z) {
     const lx = (x - j.x) / (j.w * 0.5);
     if (Math.abs(lx) > 1) continue;
     const dz = z - j.z0;
-    if (dz < 0 || dz > j.len + 3) continue;
-    const lat = 1 - smooth(0.65, 1, Math.abs(lx));
+    if (dz < 0 || dz > j.len + 2.2) continue;
+    const lat = 1 - smooth(0.72, 1, Math.abs(lx));
     const prof = dz <= j.len
-      ? j.h * Math.pow(dz / j.len, 2.3)
-      : j.h * (1 - (dz - j.len) / 3);
+      ? j.h * Math.pow(dz / j.len, 2.0)
+      : j.h * (1 - (dz - j.len) / 2.2);
     d += prof * lat;
   }
   return d;
+}
+
+// slalom course: single-flag gates on the right (+x) side near the top of the lift,
+// before the main downhill race start. Pure math, no three.js.
+export const SLALOM_PTS = [
+  [72, -668], [90, -655], [80, -625], [90, -595],
+  [80, -565], [90, -535], [80, -505], [90, -475],
+  [80, -445], [90, -415], [80, -385], [90, -355],
+  [80, -325], [90, -295], [80, -265], [90, -235],
+];
+
+// 1 inside the slalom corridor, 0 outside — used to clear trees/rocks
+export function slalomMask(x, z) {
+  let d = 1e9;
+  for (let i = 0; i < SLALOM_PTS.length - 1; i++) {
+    const ax = SLALOM_PTS[i][0], az = SLALOM_PTS[i][1];
+    const dx = SLALOM_PTS[i + 1][0] - ax, dz = SLALOM_PTS[i + 1][1] - az;
+    const l2 = dx * dx + dz * dz || 1e-6;
+    let u = ((x - ax) * dx + (z - az) * dz) / l2;
+    u = Math.max(0, Math.min(1, u));
+    const dd = Math.hypot(x - (ax + dx * u), z - (az + dz * u));
+    if (dd < d) d = dd;
+  }
+  return 1 - smooth(9, 15, d);
 }
 
 // grindable rails: straight boxes running downhill (+z) at fixed x.

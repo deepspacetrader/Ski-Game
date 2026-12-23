@@ -1,81 +1,154 @@
 import * as THREE from '../vendor/three.module.js';
-import { heightAt } from './terrain.js';
+import { heightAt, gridHeightAt, solidBoxes } from './terrain.js';
 
 const CHAIR_SPACING = 24;
 const LIFT_SPEED = 6.5; // m/s upward
 const RETURN_X = 4.6;
+const Z_BOTTOM = 748;
+const Z_TOP = -728;
 
-function cablePoint(t, out, x = 0) {
-  // t: 0 at bottom station -> 1 at top station
-  const z = 748 + t * (-728 - 748);
-  // Dip cable smoothly near bottom & top terminals so chairs reach unload/load ramp height
-  const endClear = Math.min(t / 0.045, (1 - t) / 0.045, 1);
-  const smoothEnd = endClear * endClear * (3 - 2 * endClear);
-  const clearance = 3.4 + (14.0 - 3.4) * smoothEnd;
-  const y = heightAt(0, z) + clearance;
-  out.set(x, y, z);
-  return out;
+function buildCableHeights(samples) {
+  const ys = new Float64Array(samples + 1);
+  const minYs = new Float64Array(samples + 1);
+  for (let i = 0; i <= samples; i++) {
+    const t = i / samples;
+    const z = Z_BOTTOM + t * (Z_TOP - Z_BOTTOM);
+    const endClear = Math.min(t / 0.055, (1 - t) / 0.075, 1);
+    const smoothEnd = endClear * endClear * (3 - 2 * endClear);
+    const clearance = 3.9 + (12.5 - 3.9) * smoothEnd;
+    const ground = Math.max(gridHeightAt(0, z), gridHeightAt(RETURN_X, z), gridHeightAt(RETURN_X * 0.5, z));
+    minYs[i] = ground + clearance;
+    ys[i] = minYs[i];
+  }
+  // Upward-only smoothing passes create a natural catenary envelope over valleys
+  // while strictly guaranteeing minimum ground clearance over every crest/curve.
+  for (let pass = 0; pass < 8; pass++) {
+    for (let i = 1; i < samples; i++) {
+      const avg = 0.5 * (ys[i - 1] + ys[i + 1]) - 0.04;
+      if (avg > ys[i]) ys[i] = avg;
+      if (ys[i] < minYs[i]) ys[i] = minYs[i];
+    }
+  }
+  return ys;
 }
 
 export class Chairlift {
   constructor(scene) {
     this.scene = scene;
     this.t = 0.5;
-    this.length = new THREE.Vector3(0, 0, -728 - 748).length();
+    this.length = Math.abs(Z_TOP - Z_BOTTOM);
+    this.towers = [];
+    this.cableRails = [];
 
-    // uphill & downhill haul cables
-    const cableMat = new THREE.MeshStandardMaterial({ color: 0x323b46, roughness: 0.45, metalness: 0.65 });
+    // Build shared high-res CatmullRom curves for uphill (x=0) & return (x=RETURN_X) cables
+    // with uniformly spaced z points so curve.getPoint(t) maps directly to z!
+    const SAMPLES = 148;
+    const cableYs = buildCableHeights(SAMPLES);
+    const curves = [];
+    const cableMat = new THREE.MeshStandardMaterial({ color: 0x323b46, roughness: 0.4, metalness: 0.7 });
     for (const cx of [0, RETURN_X]) {
       const pts = [];
-      for (let i = 0; i <= 40; i++) {
-        const p = new THREE.Vector3();
-        cablePoint(i / 40, p, cx);
-        pts.push(p);
+      for (let i = 0; i <= SAMPLES; i++) {
+        const t = i / SAMPLES;
+        const z = Z_BOTTOM + t * (Z_TOP - Z_BOTTOM);
+        pts.push(new THREE.Vector3(cx, cableYs[i], z));
       }
       const curve = new THREE.CatmullRomCurve3(pts);
-      const cableGeo = new THREE.TubeGeometry(curve, 64, 0.08, 6, false);
+      curves.push(curve);
+      const cableGeo = new THREE.TubeGeometry(curve, 180, 0.085, 6, false);
       scene.add(new THREE.Mesh(cableGeo, cableMat));
-    }
 
-    // towers placed between the two cable lines with horizontal cross-arms & sheave wheels
+      // Export dense polyline for cable grinding (ordered downhill from Z_TOP -> Z_BOTTOM)
+      const railPts = [];
+      for (let i = SAMPLES; i >= 0; i--) {
+        const p = curve.getPoint(i / SAMPLES);
+        railPts.push({ x: p.x, y: p.y + 0.08, z: p.z });
+      }
+      const cum = [0];
+      for (let i = 0; i < railPts.length - 1; i++) {
+        cum.push(cum[i] + Math.hypot(
+          railPts[i + 1].x - railPts[i].x,
+          railPts[i + 1].z - railPts[i].z,
+          railPts[i + 1].y - railPts[i].y
+        ));
+      }
+      this.cableRails.push({
+        pts: railPts,
+        cum,
+        total: cum[cum.length - 1],
+        isLiftCable: true,
+        cx,
+      });
+    }
+    this.uphillCurve = curves[0];
+    this.returnCurve = curves[1];
+
+    // Towers placed strictly along the exact curve height at each z
     const towerMat = new THREE.MeshStandardMaterial({ color: 0x5c6672, roughness: 0.65, metalness: 0.35 });
     const wheelMat = new THREE.MeshStandardMaterial({ color: 0x20262e, roughness: 0.5, metalness: 0.5 });
-    const towerGeo = new THREE.CylinderGeometry(0.45, 0.85, 16.5, 8);
-    const sheaveGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.14, 10);
+    const hoodMat = new THREE.MeshStandardMaterial({ color: 0xf0b429, roughness: 0.5 });
+    const sheaveGeo = new THREE.CylinderGeometry(0.30, 0.30, 0.14, 10);
     sheaveGeo.rotateZ(Math.PI * 0.5);
 
-    for (let z = -650; z <= 700; z += 160) {
-      const y = heightAt(0, z);
-      const tw = new THREE.Mesh(towerGeo, towerMat);
-      tw.position.set(RETURN_X * 0.5, y + 8.0, z);
+    for (let z = -620; z <= 650; z += 160) {
+      const tz = (z - Z_BOTTOM) / (Z_TOP - Z_BOTTOM);
+      const cablePt = this.uphillCurve.getPoint(tz);
+      const groundY = heightAt(RETURN_X * 0.5, z);
+      const armY = cablePt.y - 0.85;
+      const colH = Math.max(4, armY - groundY + 0.4);
+
+      const tw = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.82, colH, 8), towerMat);
+      tw.position.set(RETURN_X * 0.5, groundY + colH * 0.5 - 0.2, z);
       tw.castShadow = true;
       tw.receiveShadow = true;
       scene.add(tw);
 
-      const arm = new THREE.Mesh(new THREE.BoxGeometry(RETURN_X + 1.4, 0.35, 0.45), towerMat);
-      arm.position.set(RETURN_X * 0.5, y + 14.5, z);
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(RETURN_X + 1.4, 0.34, 0.44), towerMat);
+      arm.position.set(RETURN_X * 0.5, armY, z);
       arm.castShadow = true;
       scene.add(arm);
 
-      // sheave wheel assemblies under both cables
+      // Sheave wheel assemblies aligned directly beneath each cable + visible jump-over hood
       for (const cx of [0, RETURN_X]) {
-        const beam = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.24, 2.8), wheelMat);
-        beam.position.set(cx, y + 14.1, z);
+        const riser = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.55, 0.36), towerMat);
+        riser.position.set(cx, cablePt.y - 0.58, z);
+        scene.add(riser);
+
+        const beam = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.20, 2.8), wheelMat);
+        beam.position.set(cx, cablePt.y - 0.36, z);
         scene.add(beam);
+
         for (const dz of [-1.0, 0, 1.0]) {
           const wheel = new THREE.Mesh(sheaveGeo, wheelMat);
-          wheel.position.set(cx, y + 13.95, z + dz);
+          wheel.position.set(cx, cablePt.y - 0.34, z + dz);
           scene.add(wheel);
         }
+
+        // Yellow safety bracket rising slightly above cable at tower z — player must jump over it!
+        const hood = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.46, 0.55), hoodMat);
+        hood.position.set(cx, cablePt.y + 0.26, z);
+        hood.castShadow = true;
+        scene.add(hood);
       }
+
+      this.towers.push({
+        x: RETURN_X * 0.5,
+        z,
+        cableY: cablePt.y,
+        armTopY: cablePt.y + 0.52,
+      });
     }
 
-    // stations + spinning bullwheels
+    // Stations + spinning bullwheels aligned directly with cable height at terminals
     this.bullwheels = [];
-    this._buildStation(scene, new THREE.Vector3(RETURN_X * 0.5, heightAt(0, 748) + 0.5, 748), 0);
-    this._buildStation(scene, new THREE.Vector3(RETURN_X * 0.5, heightAt(0, -728) + 0.5, -728), Math.PI);
+    const botCable = this.uphillCurve.getPoint(0);
+    const topCable = this.uphillCurve.getPoint(1);
+    const botGroundY = heightAt(RETURN_X * 0.5, Z_BOTTOM);
+    const topGroundY = heightAt(RETURN_X * 0.5, Z_TOP);
+    this._buildStation(scene, new THREE.Vector3(RETURN_X * 0.5, botGroundY, Z_BOTTOM), 0, botCable.y - botGroundY);
+    this._buildStation(scene, new THREE.Vector3(RETURN_X * 0.5, topGroundY, Z_TOP), Math.PI, topCable.y - topGroundY);
 
-    // chairs (uphill + downhill return)
+    // Chairs (uphill + downhill return)
     const n = Math.floor(this.length / CHAIR_SPACING);
     this.count = n;
     const totalChairs = n * 2;
@@ -101,7 +174,7 @@ export class Chairlift {
       scene.add(im);
     }
 
-    // passengers on uphill chairs
+    // Passengers on uphill chairs
     const bodyGeo = new THREE.CapsuleGeometry(0.22, 0.56, 4, 8);
     bodyGeo.translate(0, -1.38, 0);
     const headGeo = new THREE.SphereGeometry(0.15, 8, 8);
@@ -128,48 +201,85 @@ export class Chairlift {
 
     this._m = new THREE.Matrix4();
     this._q = new THREE.Quaternion();
-    // Local chair geometry faces +z (backrest at -z). Uphill is -z, downhill is +z.
     this._qUphill = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, Math.PI, 0));
     this._qReturn = new THREE.Quaternion();
     this._p = new THREE.Vector3();
     this._s = new THREE.Vector3(1, 1, 1);
   }
 
-  _buildStation(scene, pos, rotY) {
+  _buildStation(scene, pos, rotY, localCableY) {
     const g = new THREE.Group();
     const mat = new THREE.MeshStandardMaterial({ color: 0x6c7785, roughness: 0.8 });
     const roofMat = new THREE.MeshStandardMaterial({ color: 0x2c3e50, roughness: 0.7 });
-    const base = new THREE.Mesh(new THREE.BoxGeometry(16, 1.2, 14), mat);
-    base.position.y = 0.6;
+    const base = new THREE.Mesh(new THREE.BoxGeometry(16, 0.8, 14), mat);
+    base.position.y = 0.2;
+    base.castShadow = true;
+    base.receiveShadow = true;
+
+    const cos = Math.cos(rotY), sin = Math.sin(rotY);
+    // platform slab: solid — skiers bump/crash into the station deck
+    solidBoxes.push({
+      x: pos.x, z: pos.z,
+      hx: 8, hz: 7, cos, sin,
+      topY: pos.y + 0.6,
+      name: 'lift station',
+    });
+
+    const roofY = Math.max(7.4, localCableY + 3.2);
     const roof = new THREE.Mesh(new THREE.BoxGeometry(18, 0.45, 16), roofMat);
-    roof.position.y = 6.8;
+    roof.position.y = roofY;
     for (const [px, pz] of [[-7, -6], [7, -6], [-7, 6], [7, 6]]) {
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, 6.2, 6), mat);
-      post.position.set(px, 3.7, pz);
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, roofY, 6), mat);
+      post.position.set(px, roofY * 0.5, pz);
       g.add(post);
+      // Register solid post collision
+      solidBoxes.push({
+        x: pos.x + px * cos + pz * sin,
+        z: pos.z - px * sin + pz * cos,
+        hx: 0.4, hz: 0.4, cos, sin,
+        topY: pos.y + roofY,
+        name: 'station post',
+      });
     }
     g.add(base, roof);
 
-    // spinning bullwheel at cable height
+    // Bullwheel centered at exact cable height, radius = RETURN_X * 0.5 so rim meets x=0 and x=RETURN_X
     const wheel = new THREE.Mesh(
-      new THREE.CylinderGeometry(RETURN_X * 0.52, RETURN_X * 0.52, 0.35, 18),
-      new THREE.MeshStandardMaterial({ color: 0xd93226, roughness: 0.5, metalness: 0.4 })
+      new THREE.CylinderGeometry(RETURN_X * 0.5, RETURN_X * 0.5, 0.28, 22),
+      new THREE.MeshStandardMaterial({ color: 0xd93226, roughness: 0.45, metalness: 0.45 })
     );
-    wheel.position.set(0, 4.4, 0);
+    wheel.position.set(0, localCableY, 0);
     g.add(wheel);
     this.bullwheels.push(wheel);
 
-    // terminal mast
-    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.95, 6.5, 8), mat);
-    mast.position.set(0, 3.25, 0);
+    // Terminal mast supporting the bullwheel & roof
+    const mastH = roofY;
+    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.9, mastH, 8), mat);
+    mast.position.set(0, mastH * 0.5, 0);
     g.add(mast);
 
-    // queue rails
+    solidBoxes.push({
+      x: pos.x, z: pos.z,
+      hx: 0.9, hz: 0.9, cos, sin,
+      topY: pos.y + mastH,
+      name: 'station mast',
+    });
+
+    // Queue rails
     const railMat = new THREE.MeshStandardMaterial({ color: 0xf1c40f, roughness: 0.5 });
     for (let i = 0; i < 4; i++) {
+      const rx = -6 + i * 4;
       const rail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1, 8), railMat);
-      rail.position.set(-6 + i * 4, 0.9, 11);
+      rail.position.set(rx, 0.9, 11);
+      rail.castShadow = true;
       g.add(rail);
+      solidBoxes.push({
+        x: pos.x + rx * cos + 11 * sin,
+        z: pos.z - rx * sin + 11 * cos,
+        hx: 0.3, hz: 4.0, cos, sin,
+        topY: pos.y + 1.4,
+        name: 'queue rail',
+      });
     }
 
     g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
@@ -178,12 +288,10 @@ export class Chairlift {
     scene.add(g);
   }
 
-  // world transform of uphill chair i (origin = cable attach point; faces uphill -z)
   chairTransform(i, out) {
     const spacingT = CHAIR_SPACING / this.length;
     const t = (this.t + i * spacingT) % 1;
-    const p = cablePoint(t, _cp, 0);
-    out.position.copy(p);
+    this.uphillCurve.getPoint(t, out.position);
     out.quaternion.copy(this._qUphill);
     return out;
   }
@@ -191,7 +299,7 @@ export class Chairlift {
   update(dt) {
     const speedT = (LIFT_SPEED * dt) / this.length;
     this.t = (this.t + speedT) % 1;
-    for (const bw of this.bullwheels) bw.rotation.y += (LIFT_SPEED / (RETURN_X * 0.52)) * dt;
+    for (const bw of this.bullwheels) bw.rotation.y += (LIFT_SPEED / (RETURN_X * 0.5)) * dt;
 
     const m = this._m, p = this._p, s = this._s;
     const _pm = this._pm || (this._pm = new THREE.Matrix4());
@@ -199,7 +307,6 @@ export class Chairlift {
     const spacingT = CHAIR_SPACING / this.length;
 
     for (let i = 0; i < this.count; i++) {
-      // uphill chair (x = 0, facing uphill -z)
       this.chairTransform(i, { position: _cpos, quaternion: _cq });
       p.copy(_cpos);
       m.compose(p, this._qUphill, s);
@@ -219,9 +326,8 @@ export class Chairlift {
         this.paxHead.setMatrixAt(i, m);
       }
 
-      // downhill return chair (x = RETURN_X, facing downhill +z)
       const tRet = (1 - this.t + i * spacingT) % 1;
-      cablePoint(tRet, _cp, RETURN_X);
+      this.returnCurve.getPoint(tRet, _cp);
       m.compose(_cp, this._qReturn, s);
       const ri = this.count + i;
       this.seatIM.setMatrixAt(ri, m);

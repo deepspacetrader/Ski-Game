@@ -1,5 +1,5 @@
 import * as THREE from '../vendor/three.module.js';
-import { COURSE, COURSE_HALF_WIDTH, heightAt } from './terrain.js';
+import { COURSE, COURSE_HALF_WIDTH, heightAt, solidBoxes } from './terrain.js';
 
 const _v = new THREE.Vector3();
 
@@ -152,7 +152,7 @@ function makeTwoSidedBanner(width, height, title, bgHex, accentHex, checkered = 
 }
 
 // Build alpine start arch + timing hut + starting wand
-function buildStartArch(scene, pos, tangent, perp) {
+export function buildStartArch(scene, pos, tangent, perp, title = 'START') {
   const g = new THREE.Group();
   const halfSpan = 5.8;
   const pL = pos.clone().addScaledVector(perp, -halfSpan);
@@ -179,7 +179,7 @@ function buildStartArch(scene, pos, tangent, perp) {
   beam.position.set(0, archH, 0);
   beam.castShadow = true;
 
-  const banner = makeTwoSidedBanner(halfSpan * 1.85, 1.25, 'START', '#1b4a8e', '#d92620', false);
+  const banner = makeTwoSidedBanner(halfSpan * 1.85, 1.25, title, '#1b4a8e', '#d92620', false);
   banner.position.set(0, archH - 0.75, 0);
 
   // hinged starting wand bar at knee height (swings downhill +z when triggered)
@@ -209,9 +209,24 @@ function buildStartArch(scene, pos, tangent, perp) {
   boothRoof.castShadow = true;
 
   g.add(beam, banner, wandPivot, booth, boothRoof);
-  g.position.set(pos.x, groundY - 0.1, pos.z);
-  g.rotation.y = Math.atan2(tangent.x, tangent.z);
+  const archY = groundY - 0.1;
+  const archRotY = Math.atan2(tangent.x, tangent.z);
+  g.position.set(pos.x, archY, pos.z);
+  g.rotation.y = archRotY;
   scene.add(g);
+
+  // Register solid collision box for start timing booth
+  {
+    const cos = Math.cos(archRotY), sin = Math.sin(archRotY);
+    const lx = -halfSpan - 2.2, lz = -0.4;
+    solidBoxes.push({
+      x: pos.x + lx * cos + lz * sin,
+      z: pos.z - lx * sin + lz * cos,
+      hx: 1.3, hz: 1.2, cos, sin,
+      topY: archY + 3.6,
+      name: 'start booth',
+    });
+  }
 
   return { group: g, wandPivot, wandOpen: false, wandAngle: 0 };
 }
@@ -273,28 +288,6 @@ function buildFinishArch(scene, pos, tangent, perp) {
   scene.add(g);
 }
 
-// Build subtle alpine guide pennants from lift unload toward Start Arch
-function buildRunInMarkers(scene, startPos) {
-  const from = new THREE.Vector3(-3, 0, -685);
-  for (let k = 1; k <= 4; k++) {
-    const u = k / 5;
-    const p = new THREE.Vector3().lerpVectors(from, startPos, u);
-    p.y = heightAt(p.x, p.z);
-    const post = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.03, 0.03, 1.5, 6),
-      new THREE.MeshStandardMaterial({ color: 0x222831, roughness: 0.6 })
-    );
-    post.position.set(p.x - 6, p.y + 0.75, p.z);
-    post.castShadow = true;
-    const flag = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.65, 0.4),
-      blueFlagMat
-    );
-    flag.position.set(p.x - 6.32, p.y + 1.3, p.z);
-    scene.add(post, flag);
-  }
-}
-
 // A GS gate = two flags straddling the course at a turn apex.
 // The player must pass between the inner poles (|lateral offset| <= COURSE_HALF_WIDTH).
 export class Gates {
@@ -317,7 +310,6 @@ export class Gates {
         halfWidth: 6.2, state: 'pending', lastD: null, wide: false,
       };
       this.startArch = buildStartArch(scene, sPos, sTan, sPerp);
-      buildRunInMarkers(scene, sPos);
     }
 
     // Turn gates strictly AFTER the Start Arch (i = 3 .. n - 2)
@@ -344,8 +336,9 @@ export class Gates {
       });
     }
 
-    // FINISH arch & corral at bottom of the course
-    const fPos = new THREE.Vector3(-30, 0, 768);
+    // FINISH arch & corral just above the bottom of the course
+    const fPos = COURSE.pts[n - 1].clone();
+    fPos.z -= 14;
     fPos.y = heightAt(fPos.x, fPos.z);
     const fTan = new THREE.Vector3(0, 0, 1);
     const fPerp = new THREE.Vector3(1, 0, 0);

@@ -1,0 +1,13 @@
+node_modules
+.env
+.agents
+public
+/dist
+/dist/*
+dist
+dist/*
+dist/game.js
+dist/index.html
+.firebaserc
+firebase.json
+skills-lock.json

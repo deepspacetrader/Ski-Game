@@ -1,5 +1,5 @@
 import * as THREE from '../vendor/three.module.js';
-import { heightAt, normalAt, onCourse, trees } from './terrain.js';
+import { heightAt, normalAt, onCourse, trees, solidBoxes } from './terrain.js';
 import { buildSkier, Ragdoll } from './actors.js';
 import { makeSkiMesh, makePoleMesh } from './props.js';
 
@@ -17,7 +17,7 @@ function stepRot(vel, target, dt) {
 }
 
 export class Player {
-  constructor(scene, debris, spray, tracks = null, audio = null, rails = null) {
+  constructor(scene, debris, spray, tracks = null, audio = null, rails = null, liftTowers = null) {
     this.scene = scene;
     this.debris = debris;
     this.spray = spray;
@@ -76,11 +76,14 @@ export class Player {
     this.noseGrabbed = false;
     this.crossGrabbed = false;
     this.rails = rails || [];
+    this.liftTowers = liftTowers || [];
     this.grind = null;
     this.grindTime = 0;
     this.balance = 0;
     this.grindCooldown = 0;
     this._lastGrindRail = null;
+    this._prevY = -665;
+    this._clearedTowers = new Set();
     this.lastTrick = null;
     this.lastCrash = null;
     this.treeBumpCd = 0;
@@ -113,6 +116,9 @@ export class Player {
   _tryGrind() {
     if (this.grindCooldown > 0 || this.rails.length === 0) return;
     const px = this.pos.x, pz = this.pos.z, py = this.pos.y;
+    const minY = Math.min(this._prevY, py);
+    const maxY = Math.max(this._prevY, py);
+
     for (const r of this.rails) {
       for (let i = 0; i < r.pts.length - 1; i++) {
         const a = r.pts[i], b = r.pts[i + 1];
@@ -125,33 +131,70 @@ export class Player {
         const qx = a.x + dx * t, qz = a.z + dz * t;
         const qy = a.y + (b.y - a.y) * t;
         const lat = Math.hypot(px - qx, pz - qz);
-        if (lat > 0.72) continue;
-        // rail striking body/legs/head (not skis, not poles) while airborne = crash
+        const maxLat = r.isLiftCable ? 0.95 : 0.80;
+        if (lat > maxLat) continue;
+
         const railAboveFeet = qy - py;
-        if (this.state === 'air' && railAboveFeet > 0.55 && railAboveFeet < 1.7 && lat < 0.7) {
-          this.crash('rail');
-          return;
-        }
-        // skis must be able to reach the rail: feet near rail-top height
-        // (skiing can mount rails floating a bit above the snow; air is tighter)
-        const maxAbove = this.state === 'air' ? 0.55 : 0.9;
-        if (lat > 0.65 || railAboveFeet < -0.45 || railAboveFeet > maxAbove) continue;
         const ux = dx / segLen, uz = dz / segLen;
         const along = this.vel.x * ux + this.vel.z * uz;
         const sideDot = this.vel.x * -uz + this.vel.z * ux;
         const hSpeed = Math.hypot(this.vel.x, this.vel.z);
-        const minSpd = this.state === 'air' ? 1.0 : 2.5;
-        if (hSpeed < minSpd) continue; // rail carries the speed; any fast approach connects
-        const sideways = Math.abs(sideDot) > Math.abs(along);
+
+        let canMount = false;
+        if (this.state === 'air') {
+          // Swept vertical check so fast downward landings onto a rail/cable always catch cleanly
+          if (this.vel.y <= 1.8 && maxY >= qy - 0.35 && minY <= qy + 0.65 && hSpeed >= 1.0) {
+            canMount = true;
+          } else if (railAboveFeet > 0.85 && railAboveFeet < 1.65 && lat < 0.38 && this.vel.y <= 0.6) {
+            // Chest-high direct collision with an elevated rail/cable
+            this.crash(r.isLiftCable ? 'lift cable' : 'rail');
+            return;
+          }
+        } else {
+          // Grounded ski mount onto low box rail
+          if (railAboveFeet >= -0.45 && railAboveFeet <= 0.85 && hSpeed >= 2.2) {
+            canMount = true;
+          }
+        }
+
+        if (!canMount) continue;
+
+        // Score any cleanly aligned air spins/flips before locking onto the rail
+        if (this.state === 'air') {
+          const flips = Math.round(this.airFlip / (Math.PI * 2));
+          const rolls = Math.round(this.airRoll / (Math.PI * 2));
+          const flipRem = this.airFlip - flips * Math.PI * 2;
+          const rollRem = this.airRoll - rolls * Math.PI * 2;
+          if (Math.abs(flipRem) > 1.1 || Math.abs(rollRem) > 1.1) {
+            this.crash(r.isLiftCable ? 'lift cable' : 'rail');
+            return;
+          }
+        }
+
         this.state = 'grind';
         this.switchStance = false;
         this.balance = 0;
+        this.airYaw = 0; this.airFlip = 0; this.airRoll = 0;
+        this.airSpinVel = 0; this.airFlipVel = 0; this.airRollVel = 0;
+        this.tailGrabTime = 0; this.noseGrabTime = 0; this.crossTime = 0;
+        this.tailGrabbed = false; this.noseGrabbed = false; this.crossGrabbed = false;
+        this.airPivot.rotation.set(0, 0, 0);
+
         const dirSign = Math.sign(along) || (this.vel.z >= 0 ? 1 : -1);
-        this.grind = { rail: r, dist: r.cum[i] + t * segLen, sign: dirSign, sideways, sideSign: Math.sign(sideDot) || 1, spd: hSpeed };
+        const entrySpd = r.isLiftCable ? Math.max(hSpeed, 14) : Math.max(hSpeed, 6);
+        this.grind = {
+          rail: r,
+          dist: r.cum[i] + t * segLen,
+          sign: dirSign,
+          sideways: !r.isLiftCable && Math.abs(sideDot) > Math.abs(along),
+          sideSign: Math.sign(sideDot) || 1,
+          spd: entrySpd,
+        };
+        this.pos.set(qx, qy, qz);
         this.grindTime = 0;
         this.vel.y = 0;
         if (this.tracks) this.tracks.breakTrail();
-        this.spray.emit(px, py + 0.2, pz, 10, 1.5, 2);
+        this.spray.emit(px, py + 0.2, pz, 12, 1.5, 2.2);
         return;
       }
     }
@@ -167,17 +210,20 @@ export class Player {
     return gained;
   }
 
-  _endGrind() {
+  _endGrind(cooldown = 0.22) {
     if (this.grindTime > 0.3) {
-      const pts = Math.min(160, 40 + Math.round(this.grindTime * 30));
+      const isCable = this.grind && this.grind.rail.isLiftCable;
+      const basePts = isCable ? 80 : 40;
+      const pts = Math.min(isCable ? 300 : 160, basePts + Math.round(this.grindTime * (isCable ? 45 : 30)));
       const m = this.mult;
       const gained = this._award(pts);
-      this.lastTrick = `50-50 Grind! +${gained} pts${m > 1 ? ` ×${m}` : ''}`;
+      const label = isCable ? 'Lift Cable Grind!' : '50-50 Grind!';
+      this.lastTrick = `${label} +${gained} pts${m > 1 ? ` ×${m}` : ''}`;
       if (this.audio) this.audio.playTrick();
     }
     if (this.grind) {
       this._lastGrindRail = this.grind.rail;
-      this.grindCooldown = 0.9;
+      this.grindCooldown = cooldown;
     }
     this.grind = null;
     this.grindTime = 0;
@@ -188,8 +234,8 @@ export class Player {
     const legAng = -1.45 * sitBlend;
     const kneeAng = 1.45 * sitBlend;
     this.body.position.y = -0.78 * sitBlend;
-    this.parts.legL.rotation.x = legAng;
-    this.parts.legR.rotation.x = legAng;
+    this.parts.legL.rotation.set(legAng, 0, 0);
+    this.parts.legR.rotation.set(legAng, 0, 0);
     this.parts.kneeL.rotation.x = kneeAng;
     this.parts.kneeR.rotation.x = kneeAng;
     this.upperBody.rotation.x = -0.22 * sitBlend;
@@ -287,7 +333,7 @@ export class Player {
     this.ragdoll.dispose();
     this.ragdoll = null;
 
-    // Push cleanly outside any overlapping tree or rock so player never wakes up trapped
+    // Push cleanly outside any overlapping tree, rock, or solid building
     for (const t of trees) {
       const dx = this.pos.x - t.x, dz = this.pos.z - t.z;
       const minD = t.r + 1.2;
@@ -296,6 +342,20 @@ export class Player {
         const d = Math.sqrt(d2) || 0.01;
         this.pos.x = t.x + (dx / d) * minD;
         this.pos.z = t.z + (dz / d) * minD;
+      }
+    }
+    for (const b of solidBoxes) {
+      const dx = this.pos.x - b.x, dz = this.pos.z - b.z;
+      const lx = dx * b.cos - dz * b.sin;
+      const lz = dx * b.sin + dz * b.cos;
+      const hx = b.hx + 1.1, hz = b.hz + 1.1;
+      if (Math.abs(lx) < hx && Math.abs(lz) < hz) {
+        const px = hx - Math.abs(lx), pz = hz - Math.abs(lz);
+        let nlx = 0, nlz = 0, push = 0;
+        if (px < pz) { nlx = lx >= 0 ? 1 : -1; push = px; }
+        else { nlz = lz >= 0 ? 1 : -1; push = pz; }
+        this.pos.x += (nlx * b.cos + nlz * b.sin) * push;
+        this.pos.z += (-nlx * b.sin + nlz * b.cos) * push;
       }
     }
     this.pos.x = THREE.MathUtils.clamp(this.pos.x, -580, 580);
@@ -331,9 +391,30 @@ export class Player {
     this._resetSeatedPose(0);
   }
 
+  // bottom station menu: freeze in place until main.js resolves R (upload) or Esc (keep skiing)
+  enterStation() {
+    if (this.state !== 'ski') return;
+    this.state = 'station';
+    this.vel.set(0, 0, 0);
+    this.charge = 0;
+  }
+
+  resumeStation() {
+    if (this.state === 'station') this.state = 'ski';
+  }
+
+  boardLift() {
+    if (this.state !== 'station' && this.state !== 'ski') return;
+    this.state = 'lift';
+    this.finished = false;
+    this.runTime = 0;
+    this._clearedTowers.clear();
+    this.vel.set(0, 0, 0);
+  }
+
   stationEject(side = 1) {
     this.state = 'ski';
-    this.pos.set(side * 4, 0, -692);
+    this.pos.set(side * 5.5, 0, -714);
     this.pos.y = heightAt(this.pos.x, this.pos.z);
     this.vel.set(0, 0, 6);
     this.heading = 0;
@@ -400,7 +481,7 @@ export class Player {
       return;
     }
 
-    if (st === 'done') {
+    if (st === 'done' || st === 'station') {
       if (this.audio) this.audio.updateContinuous(0, 0, false);
       return;
     }
@@ -410,7 +491,8 @@ export class Player {
       if (!input.jumpHeld) this._waitJumpRelease = false;
     }
 
-    // ---- ski / air ----
+    // ---- ski / air / grind ----
+    this._prevY = this.pos.y;
     this.runTime += dt;
     const n = normalAt(this.pos.x, this.pos.z);
     let turnInput = 0;
@@ -452,14 +534,23 @@ export class Player {
       }
 
       let accel = slopeAccel;
-      if (input.f || input.s) accel += 2.8;
+      if (input.f || input.s) accel += 1.6;
       if (speed < 2.5 && (input.f || input.s)) accel += 2.6;
-      accel -= 0.26 + speed * speed * 0.0032;
+      accel -= 0.34 + speed * speed * 0.0042;
+      // past ~180 km/h drag stiffens sharply — holding extreme speed needs a steep face
+      if (speed > 50) accel -= (speed - 50) * 0.30;
       if (input.s) accel -= speed * 0.8;
-      speed = Math.max(0, Math.min(39, speed + accel * dt));
+      speed = Math.max(0, Math.min(139, speed + accel * dt)); // ~500 km/h safety ceiling
       if (speed < 0.08 && !input.f && !input.s) speed = 0;
 
       this.vel.copy(vdir).multiplyScalar(speed);
+
+      // extreme speed wobble: the ski gets skittish past ~180 km/h
+      if (speed > 50) {
+        const wob = (speed - 50) * 0.02;
+        this.heading += Math.sin(this.runTime * 11 + this.pos.x * 0.7) * wob * dt
+          + (Math.random() - 0.5) * wob * dt;
+      }
       if (speed < 1.2 && (input.f || input.s)) {
         this.vel.addScaledVector(des2, 6.0 * dt);
       }
@@ -575,6 +666,11 @@ export class Player {
 
       if (this.audio) this.audio.updateContinuous(this.vel.length(), 0, false);
 
+      // Check rail/cable catch BEFORE ground snap so fast drops onto a rail mount cleanly
+      this._tryGrind();
+      if (this.state !== 'air') {
+        // Mounted a rail or crashed on chest-high rail impact; continue to bounds & visuals
+      } else {
       const groundY = heightAt(this.pos.x, this.pos.z);
       if (this.pos.y <= groundY) {
         const impact = -this.vel.y;
@@ -657,76 +753,132 @@ export class Player {
         }
         this.maxSpeed = Math.max(this.maxSpeed, this.vel.length());
       }
+      }
     } else if (st === 'grind') {
       const g = this.grind;
       if (g) {
-        // carry entry speed with light rail friction (~25% loss over a full rail)
         let spd = g.spd;
-        spd -= (0.35 + spd * 0.02) * dt;
-        g.spd = Math.max(spd, 0);
-        spd = Math.max(1.5, spd);
+        if (g.rail.isLiftCable) {
+          const s0 = this._railSample(g.rail, g.dist);
+          const s1 = this._railSample(g.rail, Math.min(g.rail.total, g.dist + 2.5 * g.sign));
+          const ds = Math.max(0.1, Math.hypot(s1.x - s0.x, s1.y - s0.y, s1.z - s0.z));
+          const slope = -(s1.y - s0.y) / ds;
+          spd += (G * slope * 0.65 - (0.18 + spd * 0.012)) * dt;
+          spd = THREE.MathUtils.clamp(spd, 9, 34);
+        } else {
+          spd -= (0.35 + spd * 0.02) * dt;
+          spd = Math.max(1.5, spd);
+        }
+        g.spd = spd;
 
         // balance meter: wobble grows with speed; A/D pushes needle back to center
         const wobble = Math.sin(this.grindTime * 2.3) * 0.9 + Math.sin(this.grindTime * 5.7 + 1.7) * 0.5;
         const balIn = (input.r ? 1 : 0) - (input.l ? 1 : 0);
-        const tilt = g.sideways ? 1.6 : 1.0;
+        const tilt = g.sideways ? 1.6 : (g.rail.isLiftCable ? 1.15 : 1.0);
         this.balance += (wobble * 0.55 * tilt * (0.4 + spd * 0.05) + balIn * 2.0) * dt;
         this.balance = THREE.MathUtils.clamp(this.balance, -1.3, 1.3);
 
         if (Math.abs(this.balance) > 1) {
-          // slipped off the rail
-          this._endGrind();
+          this._endGrind(0.35);
           this.state = 'air';
           this.airYaw = 0; this.airFlip = 0; this.airRoll = 0; this.airSpinVel = 0; this.airFlipVel = 0; this.airRollVel = 0; this.airTime = 0;
           this.tailGrabTime = 0; this.noseGrabTime = 0; this.crossTime = 0;
-    this.tailGrabbed = false; this.noseGrabbed = false; this.crossGrabbed = false;
+          this.tailGrabbed = false; this.noseGrabbed = false; this.crossGrabbed = false;
           this.vel.multiplyScalar(0.7);
           this.vel.y = 2.2;
           this.lastTrick = 'Slipped Out!';
           this.spray.emit(this.pos.x, this.pos.y + 0.3, this.pos.z, 20, 2.5, 3);
           if (this.tracks) this.tracks.breakTrail();
         } else {
-        g.dist += spd * dt * g.sign;
-        if (g.dist <= 0 || g.dist >= g.rail.total || g.spd < 0.6) {
-          this._endGrind();
-        } else {
-          const s = this._railSample(g.rail, g.dist);
-          this.pos.set(s.x, s.y, s.z);
-          const dirX = s.ux * g.sign, dirZ = s.uz * g.sign;
-          this.vel.set(dirX * spd, 0, dirZ * spd);
-          if (g.sideways) {
-            // boardslide: body faces across the rail
-            this.heading = Math.atan2(-s.uz * g.sideSign, s.ux * g.sideSign);
+          g.dist += spd * dt * g.sign;
+          if (g.dist <= 0 || g.dist >= g.rail.total || g.spd < 0.6) {
+            this._endGrind(0.25);
           } else {
-            this.heading = Math.atan2(dirX, dirZ);
+            const s = this._railSample(g.rail, g.dist);
+            this.pos.set(s.x, s.y, s.z);
+            const dirX = s.ux * g.sign, dirZ = s.uz * g.sign;
+            this.vel.set(dirX * spd, 0, dirZ * spd);
+            if (g.sideways) {
+              this.heading = Math.atan2(-s.uz * g.sideSign, s.ux * g.sideSign);
+            } else {
+              this.heading = Math.atan2(dirX, dirZ);
+            }
+            this.grindTime += dt;
+            this.spray.emit(this.pos.x, this.pos.y + 0.15, this.pos.z, 2, 1.2, 1.5);
+
+            // Lift cable tower obstacle: must jump over each tower or crash!
+            if (g.rail.isLiftCable) {
+              for (const tw of this.liftTowers) {
+                if (Math.abs(this.pos.z - tw.z) < 1.15 && this.pos.y < tw.armTopY) {
+                  this.lastTrick = 'HIT LIFT TOWER!';
+                  this.crash('lift tower');
+                  break;
+                }
+              }
+            }
+
+            if (this.state === 'grind' && input.jumpPressed) {
+              const hopPower = g.rail.isLiftCable ? 6.6 : 5.6;
+              this._endGrind(0.18);
+              this.state = 'air';
+              this.airYaw = 0; this.airFlip = 0; this.airRoll = 0; this.airSpinVel = 0; this.airFlipVel = 0; this.airRollVel = 0; this.airTime = 0;
+              this.tailGrabTime = 0; this.noseGrabTime = 0; this.crossTime = 0;
+              this.tailGrabbed = false; this.noseGrabbed = false; this.crossGrabbed = false;
+              this.vel.y = hopPower;
+              if (this.audio) this.audio.playJump();
+              if (this.tracks) this.tracks.breakTrail();
+            }
           }
-          this.grindTime += dt;
-          this.spray.emit(this.pos.x, this.pos.y + 0.15, this.pos.z, 2, 1.2, 1.5);
-          if (input.jumpPressed) {
-            this._endGrind();
-            this.state = 'air';
-            this.airYaw = 0; this.airFlip = 0; this.airRoll = 0; this.airSpinVel = 0; this.airFlipVel = 0; this.airRollVel = 0; this.airTime = 0;
-            this.tailGrabTime = 0; this.noseGrabTime = 0; this.crossTime = 0;
-    this.tailGrabbed = false; this.noseGrabbed = false; this.crossGrabbed = false;
-            this.vel.y = 3.4;
-            if (this.tracks) this.tracks.breakTrail();
-          }
-        }
         }
       } else {
         this.state = 'ski';
       }
     }
 
-    // rail grab check after ski/air physics moved the player
-    if (this.state === 'ski' || this.state === 'air') this._tryGrind();
+    // Grounded ski rail mount check
+    if (this.state === 'ski') this._tryGrind();
     if (this.grindCooldown > 0) this.grindCooldown -= dt;
 
     // ---- collisions & bounds ----
     if (this.state === 'ski' || this.state === 'air' || this.state === 'grind') {
+      // Lift tower obstacle check while airborne along either lift cable
+      if (this.state === 'air' && (Math.abs(this.pos.x) < 1.1 || Math.abs(this.pos.x - 4.6) < 1.1)) {
+        for (const tw of this.liftTowers) {
+          if (Math.abs(this.pos.z - tw.z) < 0.95) {
+            if (this.pos.y > tw.cableY - 1.2 && this.pos.y < tw.armTopY) {
+              this.lastTrick = 'HIT LIFT TOWER!';
+              this.crash('lift tower');
+              break;
+            } else if (this.pos.y >= tw.armTopY && !this._clearedTowers.has(tw.z)) {
+              this._clearedTowers.add(tw.z);
+              const gained = this._award(50);
+              this.lastTrick = `Tower Cleared! +${gained} pts`;
+              if (this.audio) this.audio.playTrick();
+            }
+          }
+        }
+      }
+
+      // Lift tower poles: solid steel columns — crash on contact (cable grinds at x=0/4.6 stay clear)
+      for (const tw of this.liftTowers) {
+        const tdx = this.pos.x - tw.x, tdz = this.pos.z - tw.z;
+        if (tdx * tdx + tdz * tdz < 1.2 * 1.2 && this.pos.y < tw.armTopY) {
+          const sp = this.vel.length();
+          if (sp > 4 || this.state === 'air') {
+            this.lastTrick = 'HIT LIFT TOWER!';
+            this.crash('lift tower');
+          } else {
+            this.vel.multiplyScalar(0.4);
+            this.heading += (Math.random() - 0.5) * 0.8;
+            this.spray.emit(this.pos.x, this.pos.y + 0.5, this.pos.z, 14, 3, 3);
+          }
+          break;
+        }
+      }
+
       if (this.treeBumpCd > 0) this.treeBumpCd -= dt;
       for (const t of trees) {
-        if (t.top !== undefined && this.pos.y > t.top) continue; // airborne above a rock/boulder
+        if (t.top !== undefined && this.pos.y > t.top) continue;
         const dx = this.pos.x - t.x, dz = this.pos.z - t.z;
         if (dx * dx + dz * dz < (t.r + 0.55) * (t.r + 0.55)) {
           const sp = this.vel.length();
@@ -739,6 +891,47 @@ export class Player {
           }
         }
       }
+
+      // Solid building & structure collisions (base chalet, start booth, station masts/posts)
+      if (this.state === 'ski' || this.state === 'air') {
+        for (const b of solidBoxes) {
+          if (this.pos.y >= b.topY) continue;
+          const dx = this.pos.x - b.x, dz = this.pos.z - b.z;
+          const lx = dx * b.cos - dz * b.sin;
+          const lz = dx * b.sin + dz * b.cos;
+          const hx = b.hx + 0.55, hz = b.hz + 0.55;
+          if (Math.abs(lx) < hx && Math.abs(lz) < hz) {
+            const sp = this.vel.length();
+            const px = hx - Math.abs(lx);
+            const pz = hz - Math.abs(lz);
+            let nlx = 0, nlz = 0, push = 0;
+            if (px < pz) {
+              nlx = lx >= 0 ? 1 : -1;
+              push = px + 0.05;
+            } else {
+              nlz = lz >= 0 ? 1 : -1;
+              push = pz + 0.05;
+            }
+            const wx = nlx * b.cos + nlz * b.sin;
+            const wz = -nlx * b.sin + nlz * b.cos;
+            this.pos.x += wx * push;
+            this.pos.z += wz * push;
+            if (sp > 9.5) {
+              this.crash(b.name || 'building');
+              break;
+            }
+            const vn = this.vel.x * wx + this.vel.z * wz;
+            if (vn < 0) {
+              this.vel.x -= wx * vn * 1.15;
+              this.vel.z -= wz * vn * 1.15;
+              this.vel.multiplyScalar(0.75);
+              if (this.vel.lengthSq() > 0.25) {
+                this.heading = Math.atan2(this.vel.x, this.vel.z);
+              }
+            }
+          }
+        }
+      }
       const bx = THREE.MathUtils.clamp(this.pos.x, -585, 585);
       if (bx !== this.pos.x) {
         this.pos.x = bx;
@@ -746,10 +939,7 @@ export class Player {
         this.heading = Math.atan2(this.vel.x, this.vel.z);
       }
       this.pos.z = Math.min(this.pos.z, 782);
-      if (this.pos.z > 772 && this.state === 'ski') {
-        this.state = 'done';
-        this.finished = true;
-      }
+      if (this.pos.z > 772) this.finished = true;
     }
 
     // ---- visuals: unified skier + skis animation ----
@@ -826,23 +1016,25 @@ export class Player {
       );
       this.upperBody.rotation.y = this.switchStance ? 0.42 : 0;
 
-      // Legs & knees
+      // Legs & knees (rotate hips/knees with ski cross so boots stay aligned to shins!)
       const baseLegX = -c * 0.65;
       const baseKneeX = c * 1.15;
-      this.parts.legL.rotation.x = THREE.MathUtils.lerp(THREE.MathUtils.lerp(baseLegX, -0.55, A.tailGrab), -1.25, A.noseGrab);
-      this.parts.legR.rotation.x = THREE.MathUtils.lerp(THREE.MathUtils.lerp(baseLegX, -0.55, A.tailGrab), -1.25, A.noseGrab);
-      this.parts.kneeL.rotation.x = THREE.MathUtils.lerp(THREE.MathUtils.lerp(baseKneeX, 1.72, A.tailGrab), 1.48, A.noseGrab);
-      this.parts.kneeR.rotation.x = THREE.MathUtils.lerp(THREE.MathUtils.lerp(baseKneeX, 1.72, A.tailGrab), 1.48, A.noseGrab);
+      const crossYaw = A.cross * 0.55;
+      const legLx = THREE.MathUtils.lerp(THREE.MathUtils.lerp(baseLegX, -0.55, A.tailGrab), -1.25, A.noseGrab) - A.cross * 0.34;
+      const legRx = THREE.MathUtils.lerp(THREE.MathUtils.lerp(baseLegX, -0.55, A.tailGrab), -1.25, A.noseGrab) - A.cross * 0.14;
+      this.parts.legL.rotation.set(legLx, crossYaw, A.cross * 0.11);
+      this.parts.legR.rotation.set(legRx, -crossYaw, -A.cross * 0.11);
+      this.parts.kneeL.rotation.x = THREE.MathUtils.lerp(THREE.MathUtils.lerp(baseKneeX, 1.72, A.tailGrab), 1.48, A.noseGrab) + A.cross * 0.56;
+      this.parts.kneeR.rotation.x = THREE.MathUtils.lerp(THREE.MathUtils.lerp(baseKneeX, 1.72, A.tailGrab), 1.48, A.noseGrab) + A.cross * 0.22;
 
-      // Skis: edge when carving, tail-up on C tail grab, tip-up on Shift nose grab, crossed on X
+      // Skis: edge when carving, tail-up on C tail grab, tip-up on Shift nose grab, crossed on X (no Z shift so boots stay locked to shins!)
       const edge = A.lean * 0.52;
       const grabPitch = (A.tailGrab * 0.42 - A.noseGrab * 0.36) * (1 - A.cross);
-      const grabLiftY = (A.tailGrab + A.noseGrab) * 0.18 + A.cross * 0.1;
-      const crossYaw = A.cross * 0.6;
-      this.parts.skiL.position.set(-0.16, grabLiftY + A.cross * 0.1, A.cross * 0.1);
-      this.parts.skiR.position.set(0.16, grabLiftY, -A.cross * 0.1);
-      this.parts.skiL.rotation.set(grabPitch, crossYaw, edge + A.cross * 0.22);
-      this.parts.skiR.rotation.set(grabPitch, -crossYaw, edge - A.cross * 0.22);
+      const grabLiftY = (A.tailGrab + A.noseGrab) * 0.18;
+      this.parts.skiL.position.set(-0.16 + A.cross * 0.08, grabLiftY + A.cross * 0.14, 0);
+      this.parts.skiR.position.set(0.16 - A.cross * 0.08, grabLiftY + A.cross * 0.02, 0);
+      this.parts.skiL.rotation.set(grabPitch, crossYaw, edge + A.cross * 0.16);
+      this.parts.skiR.rotation.set(grabPitch, -crossYaw, edge - A.cross * 0.16);
 
       // Arms: tail grab reaches back to ski tails, nose grab reaches forward to ski tips
       if (this.state === 'air') {

@@ -1,6 +1,7 @@
 import * as THREE from '../vendor/three.module.js';
 import { buildTerrain, heightAt, COURSE } from './terrain.js';
 import { Gates } from './gates.js';
+import { Slalom } from './slalom.js';
 import { DebrisSystem, SnowSpray, SkiTracks } from './props.js';
 import { Player } from './player.js';
 import { Chairlift } from './chairlift.js';
@@ -71,17 +72,17 @@ const lift = new Chairlift(scene);
 const debris = new DebrisSystem(scene, heightAt);
 const spray = new SnowSpray(scene);
 const tracks = new SkiTracks(scene);
-const park = new Park(scene);
+const park = new Park(scene, lift);
 const audio = new SkiAudio();
-const player = new Player(scene, debris, spray, tracks, audio, park.rails);
+const player = new Player(scene, debris, spray, tracks, audio, park.rails, lift.towers);
 
-// pick the chair nearest the unload zone for the player
+// pick the chair nearest the top station for the player (short ride to unload)
 let playerChair = 0, bestZ = 1e9;
 {
   const tr = { position: new THREE.Vector3(), quaternion: new THREE.Quaternion() };
   for (let i = 0; i < lift.count; i++) {
     lift.chairTransform(i, tr);
-    const d = Math.abs(tr.position.z - (-615));
+    const d = Math.abs(tr.position.z - (-715));
     if (d < bestZ) { bestZ = d; playerChair = i; }
   }
 }
@@ -99,6 +100,7 @@ const npcDefs = [
 ];
 const npcs = npcDefs.map(nr => new NPC(scene, nr.r, { s0: nr.s0, speed0: nr.v, maxSpeed: nr.max }));
 const gates = new Gates(scene);
+const slalom = new Slalom(scene);
 window.__game = { player, npcs, lift, gates };
 
 // ---------- input ----------
@@ -118,7 +120,11 @@ addEventListener('keydown', e => {
   keys[e.code] = true;
   if (e.code === 'Space') jumpPressedFlag = true;
   if (e.code === 'KeyH') helpHidden = !helpHidden;
-  if (e.code === 'KeyR') location.reload();
+  if (e.code === 'KeyR') {
+    if (player.state === 'station') uploadPlayer();
+    else location.reload();
+  }
+  if (e.code === 'Escape' && player.state === 'station') player.resumeStation();
   if (e.code === 'KeyM') {
     const m = audio.toggleMute();
     showMsg(m ? 'Audio Muted' : 'Audio On', 1.2);
@@ -160,7 +166,7 @@ function showMsg(text, dur = 2.6) {
   msgEl.style.opacity = 1;
   msgTimer = dur;
 }
-showMsg('Hold W to step off the chair!', 6);
+showMsg('Hold W to step off the chair early!', 6);
 
 // ---------- loop ----------
 const clock = new THREE.Clock();
@@ -169,6 +175,22 @@ const seatPos = new THREE.Vector3();
 let ejectSide = 1;
 let racing = false, raceTime = 0, raceDone = false, raceStats = null;
 const _rv = new THREE.Vector3();
+
+function uploadPlayer() {
+  // board the chair nearest the bottom station
+  let best = 1e9;
+  const tr = { position: new THREE.Vector3(), quaternion: new THREE.Quaternion() };
+  for (let i = 0; i < lift.count; i++) {
+    lift.chairTransform(i, tr);
+    const d = Math.abs(tr.position.z - 748);
+    if (d < best) { best = d; playerChair = i; }
+  }
+  player.boardLift();
+  racing = false; raceDone = false; raceStats = null;
+  gates.reset();
+  slalom.reset();
+  showMsg('Upload! Enjoy the ride.', 2);
+}
 
 function startRace() {
   racing = true; raceTime = 0;
@@ -229,6 +251,24 @@ function tick() {
   }
   if (racing) raceTime += dt;
 
+  // slalom course (right side near the top) — independent of the downhill race
+  const slInfo = slalom.update(player.pos, onSkis, dt);
+  for (const ev of slInfo.events) {
+    if (ev.type === 'slalom-start') {
+      showMsg('SLALOM! Blue = pass LEFT of flag · Red = pass RIGHT', 3);
+    } else if (ev.type === 'slalom-clear') {
+      audio.playGateClear();
+      showMsg(`Slalom gate ${ev.index + 1}/${slInfo.total} clear!`, 1.1);
+    } else if (ev.type === 'slalom-miss') {
+      audio.playGateMiss();
+      showMsg(`Slalom gate ${ev.index + 1} missed — wrong side!`, 1.4);
+      camShake = Math.max(camShake, 0.25);
+    } else if (ev.type === 'slalom-finish') {
+      audio.playFinish();
+      showMsg(`SLALOM FINISH! ${ev.time.toFixed(1)}s · ${ev.cleared}/${ev.total} gates`, 5);
+    }
+  }
+
   // fallback if already inside start arch mouth on unload
   if (!racing && !raceDone && onSkis) {
     const sg = gates.startGate;
@@ -243,6 +283,16 @@ function tick() {
     player.stationEject(ejectSide);
     ejectSide *= -1;
     showMsg('Unloaded at top station — ski toward the START arch!', 3);
+  }
+
+  // bottom station menu: skiing into the lift station pauses for upload/keep-skiing
+  if (player.state === 'station') {
+    // waiting on R / Esc
+  } else if (player.state === 'ski' && !racing) {
+    const sx = player.pos.x - 2.3, sz = player.pos.z - 752;
+    if (sx * sx + sz * sz < 15 * 15 && player.vel.length() < 14) {
+      player.enterStation();
+    }
   }
 
   // NPCs
@@ -311,11 +361,14 @@ function tick() {
   // HUD
   if (msgTimer > 0) { msgTimer -= dt; if (msgTimer <= 0) msgEl.style.opacity = 0; }
   if (player.state === 'lift') {
-    promptEl.textContent = 'HOLD W TO STEP OFF THE CHAIR';
+    promptEl.textContent = '';
     promptEl.style.opacity = 1;
-  } else if (player.state === 'unload') {
-    promptEl.textContent = player._unloadF > 0.2 ? 'Ski! A/D to steer toward START!' : 'Keep holding W…';
-    promptEl.style.opacity = 1;
+  // } else if (player.state === 'unload') {
+  //   promptEl.textContent = player._unloadF > 0.2 ? 'Ski! A/D to steer toward START!' : 'Keep holding W…';
+  //   promptEl.style.opacity = 1;
+  // } else if (player.state === 'station') {
+  //   promptEl.textContent = 'R — RIDE LIFT UP · ESC — KEEP SKIING';
+  //   promptEl.style.opacity = 1;
   } else if (player.state === 'ragdoll') {
     promptEl.textContent = player.ragdoll && player.ragdoll.settled ? 'PRESS SPACE TO GET UP' : 'CRASHED!';
     promptEl.style.opacity = 1;
@@ -340,7 +393,9 @@ function tick() {
 
   scoreEl.textContent = racing
     ? `${raceTime.toFixed(1)}s`
-    : `Score: ${player.score}${player.mult > 1 ? `  ×${player.mult}` : ''}`;
+    : (onSkis && slInfo.active && !slInfo.finished)
+      ? `${slInfo.time.toFixed(1)}s`
+      : `Score: ${player.score}${player.mult > 1 ? `  ×${player.mult}` : ''}`;
   speedEl.textContent = Math.round(speed * 3.6) + ' km/h';
   if (racing) {
     trailEl.textContent = gateInfo.nextIndex === -1
@@ -356,6 +411,12 @@ function tick() {
   } else {
     trailEl.textContent = '';
     timeEl.textContent = '';
+  }
+  // slalom progress rides along in the top-right readout
+  if (onSkis && slInfo.active && !slInfo.finished) {
+    trailEl.textContent += `${trailEl.textContent ? ' · ' : ''}Slalom gate ${slInfo.next}/${slInfo.total}`;
+  } else if (onSkis && slInfo.finished) {
+    trailEl.textContent += `${trailEl.textContent ? ' · ' : ''}Slalom ${slInfo.time.toFixed(1)}s`;
   }
   helpEl.style.opacity = (!helpHidden && (player.state === 'ski' || player.state === 'air')) ? 0.8 : 0;
 
