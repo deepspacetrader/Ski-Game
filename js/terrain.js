@@ -1,0 +1,528 @@
+import * as THREE from '../vendor/three.module.js';
+import { parkMask, jumpDelta, PIPE } from './parkdef.js';
+
+// World bounds: x in [-600,600], z in [-800,800]. Downhill is +z.
+// Camera looks +z, so the player's LEFT is world +x.
+export const BOUNDS = { minX: -600, maxX: 600, minZ: -800, maxZ: 800 };
+export const LIFT = {
+  bottom: new THREE.Vector3(0, 0, 748),
+  top: new THREE.Vector3(0, 0, -728),
+};
+
+// ---------- deterministic noise ----------
+function hash2(x, y) {
+  let h = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
+  return h - Math.floor(h);
+}
+function vnoise(x, y) {
+  const xi = Math.floor(x), yi = Math.floor(y);
+  const xf = x - xi, yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+  const a = hash2(xi, yi), b = hash2(xi + 1, yi);
+  const c = hash2(xi, yi + 1), d = hash2(xi + 1, yi + 1);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+function fbm(x, y, oct = 4) {
+  let v = 0, amp = 0.5, f = 1;
+  for (let i = 0; i < oct; i++) { v += amp * vnoise(x * f, y * f); amp *= 0.5; f *= 2.03; }
+  return v;
+}
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+
+// ---------- mountain peaks ----------
+const PEAKS = [
+  { x: -380, z: -620, a: 185, r: 290 },
+  { x: 400, z: -560, a: 165, r: 270 },
+  { x: -560, z: -80, a: 145, r: 310 },
+  { x: 540, z: 60, a: 155, r: 295 },
+  { x: -340, z: 1150, a: 95, r: 470 },
+  { x: 360, z: 1200, a: 100, r: 490 },
+  { x: -80, z: -980, a: 210, r: 410 }, // high backdrop behind top station
+];
+
+function gauss(x, z, p) {
+  const dx = x - p.x, dz = z - p.z;
+  return p.a * Math.exp(-(dx * dx + dz * dz) / (p.r * p.r));
+}
+
+function baseHeight(x, z, detail = 1) {
+  const t = clamp((z + 800) / 1600, 0, 1);
+  // gentle mountain: ~400m at top rolling down to ~12m at base
+  let h = 400 * Math.pow(1 - t, 1.02) + 12;
+  for (const p of PEAKS) h += gauss(x, z, p);
+  // rolling ridges & hills
+  h += (fbm(x * 0.006 + 7.3, z * 0.006 - 2.1, 4) - 0.5) * 44 * (0.4 + 0.6 * Math.sin(t * Math.PI)) * detail;
+  h += (vnoise(x * 0.022, z * 0.022) - 0.5) * 8 * detail;
+  return h;
+}
+
+// ---------- THE race course: realistic alpine GS track ----------
+export const COURSE_HALF_WIDTH = 4.2; // realistic gate opening half-width (8.4m gap)
+export const COURSE_WIDTH = 52;       // groomed piste corridor
+
+const COURSE_XZ = (() => {
+  const pts = [];
+  const N = 40;
+  for (let i = 0; i <= N; i++) {
+    const t = i / N;
+    const z = -640 + t * 1422;
+    const taper = Math.pow(Math.sin(Math.PI * t), 0.7);
+    let x = -(30 + 40 * Math.sin(i * 0.72) * taper);
+    x = Math.min(x, -16); // stay cleanly clear of the lift line
+    pts.push([x, z]);
+  }
+  return pts;
+})();
+
+export const COURSE = (() => {
+  const n = COURSE_XZ.length;
+  const base = baseHeight(COURSE_XZ[0][0], COURSE_XZ[0][1]) - 10;
+  const end = baseHeight(COURSE_XZ[n - 1][0], COURSE_XZ[n - 1][1]) + 15;
+  const pts = [];
+  let len = 0;
+  for (let i = 0; i < n; i++) {
+    const [x, z] = COURSE_XZ[i];
+    const t = i / (n - 1);
+    const y = base - (base - end) * (t * t * (3 - 2 * t) * 0.35 + t * 0.65);
+    pts.push(new THREE.Vector3(x, y, z));
+    if (i > 0) len += pts[i].distanceTo(pts[i - 1]);
+  }
+  return { pts, length: len, width: COURSE_WIDTH };
+})();
+
+const SEGS = [];
+for (let i = 0; i < COURSE.pts.length - 1; i++) {
+  const a = COURSE.pts[i], b = COURSE.pts[i + 1];
+  SEGS.push({ a, b, len: a.distanceTo(b) });
+}
+
+const _ci = { d: 1e9, y: 0, mask: 0, seg: -1, u: 0 };
+export function courseInfoAt(x, z) {
+  const r = _ci;
+  r.d = 1e9; r.mask = 0; r.seg = -1;
+  for (let i = 0; i < SEGS.length; i++) {
+    const s = SEGS[i];
+    const dx = s.b.x - s.a.x, dz = s.b.z - s.a.z;
+    const l2 = dx * dx + dz * dz || 1e-6;
+    let u = ((x - s.a.x) * dx + (z - s.a.z) * dz) / l2;
+    u = clamp(u, 0, 1);
+    const px = s.a.x + dx * u, pz = s.a.z + dz * u;
+    const ddx = x - px, ddz = z - pz;
+    const d = Math.sqrt(ddx * ddx + ddz * ddz);
+    if (d < r.d) {
+      r.d = d; r.seg = i; r.u = u;
+      r.y = s.a.y + (s.b.y - s.a.y) * u;
+      r.mask = 1 - smooth(COURSE.width * 0.55, COURSE.width * 1.35, d);
+    }
+  }
+  return r;
+}
+
+// gentle roller bumps on the course + freeride rollers for natural air
+function courseBumps(x, z) {
+  return (vnoise(x * 0.11 + 3.7, z * 0.11 - 1.2) - 0.5) * 1.5 *
+         (0.5 + 0.5 * Math.sin(x * 0.04 + z * 0.025));
+}
+
+// distance to connector trail from top lift unload zone (0, -685) -> Start Gate (COURSE.pts[2])
+function connectorMask(x, z) {
+  const ax = 0, az = -685;
+  const bx = COURSE.pts[2].x, bz = COURSE.pts[2].z;
+  const dx = bx - ax, dz = bz - az;
+  const l2 = dx * dx + dz * dz;
+  const u = clamp(((x - ax) * dx + (z - az) * dz) / l2, 0, 1);
+  const px = ax + dx * u, pz = az + dz * u;
+  const d = Math.hypot(x - px, z - pz);
+  return 1 - smooth(12, 26, d);
+}
+
+function carvedHeight(x, z) {
+  let h = baseHeight(x, z);
+  const ci = courseInfoAt(x, z);
+  if (ci.mask > 0) {
+    const edge = Math.min(ci.d / COURSE.width, 1) * 1.6 * smooth(COURSE.width * 0.55, COURSE.width, ci.d);
+    const ch = ci.y + edge + courseBumps(x, z) * 0.45 * ci.mask;
+    h = h * (1 - ci.mask) + ch * ci.mask;
+  }
+  // natural ski rollers/kickers on the freeride side (x > 25)
+  if (x > 25 && z > -500 && z < 650) {
+    const roller = Math.max(0, Math.sin(z * 0.032) - 0.65) * 2.8;
+    h += roller * smooth(25, 65, x);
+  }
+  // terrain park: smooth groomed floor, half-pipe, and jump kickers
+  const pm = parkMask(x, z);
+  if (pm > 0.001) {
+    const k = pm * 0.92;
+    h = h * (1 - k) + baseHeight(x, z, 0.12) * k;
+    h += jumpDelta(x, z);
+    const pu = (x - PIPE.xc) / PIPE.halfW;
+    const az = Math.abs(pu);
+    if (az < 1.3) {
+      const pz = smooth(PIPE.z0 - 50, PIPE.z0 + 40, z) * (1 - smooth(PIPE.z1 - 40, PIPE.z1 + 50, z));
+      if (pz > 0) {
+        const eu = Math.min(az, 1);
+        // wall-top height blends between the left and right edge terrain so
+        // both sides of the pipe rise to meet the snow symmetrically
+        const edgeYL = baseHeight(PIPE.xc - PIPE.halfW, z, 0.12);
+        const edgeYR = baseHeight(PIPE.xc + PIPE.halfW, z, 0.12);
+        const edgeY = edgeYL + (edgeYR - edgeYL) * (pu * 0.5 + 0.5);
+        const surf = edgeY - PIPE.depth * (0.5 + 0.5 * Math.cos(Math.PI * eu));
+        const m = pz * (1 - smooth(1.0, 1.3, az));
+        h = h * (1 - m) + surf * m;
+      }
+    }
+  }
+  // bottom lift station: wide, smooth, nearly-flat base apron
+  const ed = Math.hypot(x / 125, (z - 752) / 115);
+  if (ed < 1) {
+    const m = 1 - smooth(0.45, 1.0, ed);
+    const apronY = 23 - (z - 740) * 0.045; // gentle ~4.5% runout grade
+    h = h * (1 - m) + apronY * m;
+  }
+  const ts = Math.hypot(x, z + 728);
+  if (ts < 55) h = h * (1 - smooth(55, 22, ts)) + baseHeight(0, -728) * smooth(55, 22, ts);
+  return h;
+}
+
+// ---------- procedural snow micro-texture ----------
+function makeSnowTextures() {
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 256;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, 256, 256);
+
+  // subtle snow grain + wind-blown sparkle
+  const img = ctx.getImageData(0, 0, 256, 256);
+  const d = img.data;
+  let s = 918273;
+  const r = () => { s = (s * 16807) % 2147483647; return s / 2147483647; };
+  for (let i = 0; i < d.length; i += 4) {
+    const n = 238 + Math.floor(r() * 18);
+    d[i] = n;
+    d[i + 1] = Math.min(255, n + 2);
+    d[i + 2] = 255;
+    d[i + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+
+  // subtle groomed corduroy lines along Z
+  ctx.strokeStyle = 'rgba(210, 225, 242, 0.25)';
+  ctx.lineWidth = 1;
+  for (let x = 0; x < 256; x += 6) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, 256);
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(95, 130);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+// ---------- grid ----------
+const NX = 281, NZ = 421;
+const X0 = BOUNDS.minX, X1 = BOUNDS.maxX, Z0 = BOUNDS.minZ, Z1 = BOUNDS.maxZ;
+const DX = (X1 - X0) / (NX - 1), DZ = (Z1 - Z0) / (NZ - 1);
+
+let heightGrid = null;
+
+export function buildTerrain(scene) {
+  heightGrid = new Float32Array(NX * NZ);
+  const positions = new Float32Array(NX * NZ * 3);
+  const colors = new Float32Array(NX * NZ * 3);
+  const uvs = new Float32Array(NX * NZ * 2);
+
+  for (let iz = 0; iz < NZ; iz++) {
+    for (let ix = 0; ix < NX; ix++) {
+      const x = X0 + ix * DX, z = Z0 + iz * DZ;
+      const h = carvedHeight(x, z);
+      const idx = iz * NX + ix;
+      heightGrid[idx] = h;
+      positions[idx * 3] = x;
+      positions[idx * 3 + 1] = h;
+      positions[idx * 3 + 2] = z;
+      uvs[idx * 2] = ix / (NX - 1);
+      uvs[idx * 2 + 1] = iz / (NZ - 1);
+    }
+  }
+
+  const snowCol = new THREE.Color(0xf6faff);
+  const shadeCol = new THREE.Color(0xd5e3f4);
+  const courseCol = new THREE.Color(0xe3edf8);
+  const dyeBlueCol = new THREE.Color(0x88b4e3);
+  const parkCol = new THREE.Color(0xcfe0f2);
+  const rockCol = new THREE.Color(0x4b5563);
+  const c = new THREE.Color();
+
+  for (let iz = 0; iz < NZ; iz++) {
+    for (let ix = 0; ix < NX; ix++) {
+      const x = X0 + ix * DX, z = Z0 + iz * DZ;
+      const idx = iz * NX + ix;
+
+      // finite difference slope for alpine rock cliff shading
+      const iL = iz * NX + Math.max(0, ix - 1);
+      const iR = iz * NX + Math.min(NX - 1, ix + 1);
+      const iD = Math.max(0, iz - 1) * NX + ix;
+      const iU = Math.min(NZ - 1, iz + 1) * NX + ix;
+      const gx = (heightGrid[iR] - heightGrid[iL]) / (2 * DX);
+      const gz = (heightGrid[iU] - heightGrid[iD]) / (2 * DZ);
+      const slope = Math.hypot(gx, gz);
+
+      const ci = courseInfoAt(x, z);
+      const conn = connectorMask(x, z);
+      const n = fbm(x * 0.012, z * 0.012, 3);
+
+      c.copy(snowCol).lerp(shadeCol, n * 0.65);
+
+      // groomed race course + connector
+      const pisteMask = Math.max(ci.mask, conn * 0.8);
+      if (pisteMask > 0.04) {
+        c.lerp(courseCol, pisteMask * 0.65);
+      }
+
+      // terrain park gets a slightly icier groomed tint
+      const pm = parkMask(x, z);
+      if (pm > 0.05) c.lerp(parkCol, pm * 0.4);
+
+      // World-Cup-style blue dye boundary line along edge of groomed course
+      if (ci.seg >= 2 && ci.seg <= SEGS.length - 2) {
+        const edgeBand = Math.exp(-Math.pow((ci.d - COURSE.width * 0.56) / 1.8, 2));
+        if (edgeBand > 0.08) c.lerp(dyeBlueCol, edgeBand * 0.45);
+      }
+
+      // exposed alpine granite/slate on very steep mountain faces (off-course)
+      const rockMask = smooth(0.68, 1.05, slope) * (1 - pisteMask * 0.9);
+      if (rockMask > 0.01) {
+        c.lerp(rockCol, rockMask * 0.82);
+      }
+
+      c.offsetHSL(0, 0, (n - 0.5) * 0.03);
+      colors[idx * 3] = c.r;
+      colors[idx * 3 + 1] = c.g;
+      colors[idx * 3 + 2] = c.b;
+    }
+  }
+
+  const indices = new Uint32Array((NX - 1) * (NZ - 1) * 6);
+  let k = 0;
+  for (let iz = 0; iz < NZ - 1; iz++) {
+    for (let ix = 0; ix < NX - 1; ix++) {
+      const a = iz * NX + ix, b = a + 1, cc = a + NX, d = cc + 1;
+      indices[k++] = a; indices[k++] = cc; indices[k++] = b;
+      indices[k++] = b; indices[k++] = cc; indices[k++] = d;
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(new THREE.BufferAttribute(indices, 1));
+  geo.computeVertexNormals();
+
+  const snowTex = makeSnowTextures();
+  const mat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    map: snowTex,
+    roughness: 0.88,
+    metalness: 0.02,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.receiveShadow = true;
+  scene.add(mesh);
+
+  buildTrees(scene);
+  buildRocks(scene);
+  buildBaseChalet(scene);
+  return mesh;
+}
+
+export function heightAt(x, z) {
+  const fx = clamp((x - X0) / DX, 0, NX - 1.001);
+  const fz = clamp((z - Z0) / DZ, 0, NZ - 1.001);
+  const ix = Math.floor(fx), iz = Math.floor(fz);
+  const ux = fx - ix, uz = fz - iz;
+  const i00 = iz * NX + ix, i10 = i00 + 1, i01 = i00 + NX, i11 = i01 + 1;
+  const h00 = heightGrid[i00], h10 = heightGrid[i10];
+  const h01 = heightGrid[i01], h11 = heightGrid[i11];
+  return (h00 * (1 - ux) + h10 * ux) * (1 - uz) + (h01 * (1 - ux) + h11 * ux) * uz;
+}
+
+export function normalAt(x, z) {
+  const e = 2.0;
+  const hl = heightAt(x - e, z), hr = heightAt(x + e, z);
+  const hd = heightAt(x, z - e), hu = heightAt(x, z + e);
+  const n = new THREE.Vector3(hl - hr, 2 * e, hd - hu);
+  return n.normalize();
+}
+
+export function onCourse(x, z) {
+  const ci = courseInfoAt(x, z);
+  return ci.mask > 0.35;
+}
+
+// ---------- trees & boulders ----------
+export const trees = [];
+
+function buildTrees(scene) {
+  const trunkGeo = new THREE.CylinderGeometry(0.22, 0.42, 3.2, 6);
+  trunkGeo.translate(0, 1.6, 0);
+  const leafGeo = new THREE.ConeGeometry(2.1, 6.0, 7);
+  leafGeo.translate(0, 5.5, 0);
+  const leafGeo2 = new THREE.ConeGeometry(1.55, 4.6, 7);
+  leafGeo2.translate(0, 8.2, 0);
+  const snowCapGeo = new THREE.ConeGeometry(1.0, 2.8, 7);
+  snowCapGeo.translate(0, 9.7, 0);
+
+  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4f3829, roughness: 1 });
+  const leafMat = new THREE.MeshStandardMaterial({ color: 0x264e2e, roughness: 0.95 });
+  const leafMat2 = new THREE.MeshStandardMaterial({ color: 0x2f6038, roughness: 0.95 });
+  const snowCapMat = new THREE.MeshStandardMaterial({ color: 0xeaf2fb, roughness: 0.85 });
+
+  const spots = [];
+  let seed = 12345;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  for (let i = 0; i < 7500 && spots.length < 1300; i++) {
+    const x = X0 + 15 + rnd() * (X1 - X0 - 30);
+    const z = Z0 + 20 + rnd() * (Z1 - Z0 - 90);
+    if (z > 755) continue;
+    const ci = courseInfoAt(x, z);
+    if (ci.mask > 0 && ci.d < COURSE.width * 0.72 + 10) continue;
+    if (connectorMask(x, z) > 0.15) continue;
+    if (parkMask(x, z) > 0.35) continue; // terrain park is clear-cut
+    if (Math.abs(x) < 16 && z > -735 && z < 755) continue; // lift corridor
+    if (Math.hypot(x, z + 728) < 55 || Math.hypot(x / 125, (z - 752) / 115) < 1.05) continue;
+    const h = heightAt(x, z);
+    if (h < 28) continue;
+    const dist = ci.d;
+    const density = dist > COURSE.width + 25 ? 0.88 : 0.35;
+    if (rnd() > density * (0.5 + h / 700)) continue;
+    const s = 0.7 + rnd() * 0.95;
+    spots.push({ x, z, y: h - 0.35, s, rot: rnd() * Math.PI * 2 });
+    trees.push({ x, z, r: 1.25 * s });
+  }
+
+  const n = spots.length;
+  const trunk = new THREE.InstancedMesh(trunkGeo, trunkMat, n);
+  const leaf = new THREE.InstancedMesh(leafGeo, leafMat, n);
+  const leaf2 = new THREE.InstancedMesh(leafGeo2, leafMat2, n);
+  const snowCap = new THREE.InstancedMesh(snowCapGeo, snowCapMat, n);
+  for (const im of [trunk, leaf, leaf2, snowCap]) {
+    im.castShadow = true;
+    im.receiveShadow = true;
+  }
+
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
+  const v = new THREE.Vector3(), sc = new THREE.Vector3();
+  const col = new THREE.Color();
+  for (let i = 0; i < n; i++) {
+    const p = spots[i];
+    e.set(0, p.rot, 0); q.setFromEuler(e);
+    v.set(p.x, p.y, p.z); sc.set(p.s, p.s * (0.9 + (i % 5) * 0.08), p.s);
+    m.compose(v, q, sc);
+    trunk.setMatrixAt(i, m);
+    leaf.setMatrixAt(i, m);
+    leaf2.setMatrixAt(i, m);
+    snowCap.setMatrixAt(i, m);
+    col.setHSL(0.35 + ((i % 7) - 3) * 0.012, 0.34, 0.22 + (i % 4) * 0.025);
+    leaf.setColorAt(i, col);
+    leaf2.setColorAt(i, col.clone().offsetHSL(0, 0, 0.04));
+  }
+  for (const im of [trunk, leaf, leaf2, snowCap]) im.instanceMatrix.needsUpdate = true;
+  if (leaf.instanceColor) leaf.instanceColor.needsUpdate = true;
+  if (leaf2.instanceColor) leaf2.instanceColor.needsUpdate = true;
+  scene.add(trunk, leaf, leaf2, snowCap);
+}
+
+function buildRocks(scene) {
+  const rockGeo = new THREE.DodecahedronGeometry(1.4, 1);
+  const rockMat = new THREE.MeshStandardMaterial({ color: 0x5c6470, roughness: 0.92, flatShading: true });
+  const spots = [];
+  let seed = 98765;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  for (let i = 0; i < 900 && spots.length < 180; i++) {
+    const x = X0 + 25 + rnd() * (X1 - X0 - 50);
+    const z = Z0 + 30 + rnd() * (Z1 - Z0 - 110);
+    const ci = courseInfoAt(x, z);
+    if (ci.mask > 0.01 || ci.d < COURSE.width + 12) continue;
+    if (connectorMask(x, z) > 0.05) continue;
+    if (Math.abs(x) < 18) continue;
+    if (parkMask(x, z) > 0.35) continue; // terrain park is clear-cut
+    if (Math.hypot(x / 125, (z - 752) / 115) < 1.05) continue; // keep base apron clear
+    const h = heightAt(x, z);
+    const s = 0.7 + rnd() * 1.9;
+    spots.push({ x, z, y: h - 0.3 * s, s, rx: rnd() * Math.PI, ry: rnd() * Math.PI });
+    trees.push({ x, z, r: 1.15 * s, top: h + 0.9 * s }); // rocks also collide, but you can clear them airborne
+  }
+  const n = spots.length;
+  const im = new THREE.InstancedMesh(rockGeo, rockMat, n);
+  im.castShadow = true;
+  im.receiveShadow = true;
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
+  const v = new THREE.Vector3(), sc = new THREE.Vector3();
+  for (let i = 0; i < n; i++) {
+    const p = spots[i];
+    e.set(p.rx, p.ry, 0); q.setFromEuler(e);
+    v.set(p.x, p.y, p.z);
+    sc.set(p.s * 1.2, p.s * 0.75, p.s);
+    m.compose(v, q, sc);
+    im.setMatrixAt(i, m);
+  }
+  im.instanceMatrix.needsUpdate = true;
+  scene.add(im);
+}
+
+function buildBaseChalet(scene) {
+  const g = new THREE.Group();
+  const x = 36, z = 758;
+  const y = heightAt(x, z);
+
+  const woodMat = new THREE.MeshStandardMaterial({ color: 0x6d472c, roughness: 0.9 });
+  const stoneMat = new THREE.MeshStandardMaterial({ color: 0x5c646d, roughness: 0.95 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: 0x2c3642, roughness: 0.75 });
+  const snowRoofMat = new THREE.MeshStandardMaterial({ color: 0xf4f8ff, roughness: 0.85 });
+  const winMat = new THREE.MeshStandardMaterial({
+    color: 0xffd584, emissive: 0xffa834, emissiveIntensity: 0.75, roughness: 0.3,
+  });
+
+  const base = new THREE.Mesh(new THREE.BoxGeometry(18, 2.2, 13), stoneMat);
+  base.position.y = 1.1;
+  const cabin = new THREE.Mesh(new THREE.BoxGeometry(17.4, 4.4, 12.4), woodMat);
+  cabin.position.y = 4.4;
+
+  // pitched roof
+  const roofL = new THREE.Mesh(new THREE.BoxGeometry(19.6, 0.35, 8.2), roofMat);
+  roofL.position.set(0, 8.1, -3.1);
+  roofL.rotation.x = -0.46;
+  const snowL = new THREE.Mesh(new THREE.BoxGeometry(19.8, 0.35, 8.3), snowRoofMat);
+  snowL.position.set(0, 8.4, -3.1);
+  snowL.rotation.x = -0.46;
+
+  const roofR = new THREE.Mesh(new THREE.BoxGeometry(19.6, 0.35, 8.2), roofMat);
+  roofR.position.set(0, 8.1, 3.1);
+  roofR.rotation.x = 0.46;
+  const snowR = new THREE.Mesh(new THREE.BoxGeometry(19.8, 0.35, 8.3), snowRoofMat);
+  snowR.position.set(0, 8.4, 3.1);
+  snowR.rotation.x = 0.46;
+
+  // warm windows facing slope (-z)
+  for (const wx of [-5.2, 0, 5.2]) {
+    const win = new THREE.Mesh(new THREE.BoxGeometry(2.4, 1.8, 0.2), winMat);
+    win.position.set(wx, 4.6, -6.25);
+    g.add(win);
+  }
+  // chimney
+  const chim = new THREE.Mesh(new THREE.BoxGeometry(1.3, 4.0, 1.3), stoneMat);
+  chim.position.set(-5.5, 9.2, 1.2);
+
+  g.add(base, cabin, roofL, snowL, roofR, snowR, chim);
+  g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+  g.position.set(x, y - 0.3, z);
+  g.rotation.y = -0.35;
+  scene.add(g);
+}
