@@ -401,16 +401,26 @@ export const solidBoxes = [];
 function buildTrees(scene) {
   const trunkGeo = new THREE.CylinderGeometry(0.22, 0.42, 3.2, 6);
   trunkGeo.translate(0, 1.6, 0);
-  const leafGeo = new THREE.ConeGeometry(2.1, 6.0, 7);
-  leafGeo.translate(0, 5.5, 0);
-  const leafGeo2 = new THREE.ConeGeometry(1.55, 4.6, 7);
-  leafGeo2.translate(0, 8.2, 0);
-  const snowCapGeo = new THREE.ConeGeometry(1.0, 2.8, 7);
-  snowCapGeo.translate(0, 9.7, 0);
-
+  // three silhouette variants: classic spruce, full pine, slim larch
+  const VARIANTS = [
+    { // classic tiered spruce
+      leaf: [2.1, 6.0, 5.5], leaf2: [1.55, 4.6, 8.2], cap: [1.0, 2.8, 9.7],
+      hue: 0.35, sat: 0.34, lit: 0.23,
+    },
+    { // broad full pine
+      leaf: [2.7, 5.2, 5.0], leaf2: [2.05, 4.4, 7.7], cap: [1.35, 2.6, 9.4],
+      hue: 0.33, sat: 0.38, lit: 0.21,
+    },
+    { // slim tall larch
+      leaf: [1.7, 6.8, 5.9], leaf2: [1.2, 5.2, 8.8], cap: [0.8, 2.4, 10.4],
+      hue: 0.29, sat: 0.30, lit: 0.26,
+    },
+  ];
   const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4f3829, roughness: 1 });
-  const leafMat = new THREE.MeshStandardMaterial({ color: 0x264e2e, roughness: 0.95 });
-  const leafMat2 = new THREE.MeshStandardMaterial({ color: 0x2f6038, roughness: 0.95 });
+  const leafMats = VARIANTS.map(v => new THREE.MeshStandardMaterial({
+    color: new THREE.Color().setHSL(v.hue, v.sat, v.lit), roughness: 0.95,
+  }));
+  const leaf2Mats = leafMats.map(m => m.clone());
   const snowCapMat = new THREE.MeshStandardMaterial({ color: 0xeaf2fb, roughness: 0.85 });
 
   const spots = [];
@@ -433,7 +443,7 @@ function buildTrees(scene) {
     const density = dist > COURSE.width + 25 ? 0.88 : 0.35;
     if (rnd() > density * (0.5 + h / 700)) continue;
     const s = 0.7 + rnd() * 0.95;
-    spots.push({ x, z, y: h - 0.35, s, rot: rnd() * Math.PI * 2 });
+    spots.push({ x, z, y: h - 0.35, s, rot: rnd() * Math.PI * 2, v: (rnd() * 3) | 0, tx: (rnd() - 0.5) * 0.1, tz: (rnd() - 0.5) * 0.1 });
     // collision = trunk only: thin cylinder up to the bottom of the canopy.
     // The green is skiiable — weave under branches, just don't hit the trunk.
     trees.push({ x, z, r: 0.45 * s, top: h - 0.35 + 3.3 * s });
@@ -441,39 +451,62 @@ function buildTrees(scene) {
 
   const n = spots.length;
   const trunk = new THREE.InstancedMesh(trunkGeo, trunkMat, n);
-  const leaf = new THREE.InstancedMesh(leafGeo, leafMat, n);
-  const leaf2 = new THREE.InstancedMesh(leafGeo2, leafMat2, n);
-  const snowCap = new THREE.InstancedMesh(snowCapGeo, snowCapMat, n);
-  for (const im of [trunk, leaf, leaf2, snowCap]) {
-    im.castShadow = true;
-    im.receiveShadow = true;
-  }
+  trunk.castShadow = true; trunk.receiveShadow = true;
+
+  // per-variant canopy meshes
+  const groups = VARIANTS.map(() => []);
+  spots.forEach((p, i) => groups[p.v].push(i));
+  const variantMeshes = VARIANTS.map((v, vi) => {
+    const cnt = groups[vi].length;
+    const leafGeo = new THREE.ConeGeometry(v.leaf[0], v.leaf[1], 7);
+    leafGeo.translate(0, v.leaf[2], 0);
+    const leaf2Geo = new THREE.ConeGeometry(v.leaf2[0], v.leaf2[1], 7);
+    leaf2Geo.translate(0, v.leaf2[2], 0);
+    const capGeo = new THREE.ConeGeometry(v.cap[0], v.cap[1], 7);
+    capGeo.translate(0, v.cap[2], 0);
+    const leaf = new THREE.InstancedMesh(leafGeo, leafMats[vi], cnt);
+    const leaf2 = new THREE.InstancedMesh(leaf2Geo, leaf2Mats[vi], cnt);
+    const snowCap = new THREE.InstancedMesh(capGeo, snowCapMat, cnt);
+    for (const im of [leaf, leaf2, snowCap]) { im.castShadow = true; im.receiveShadow = true; }
+    return { leaf, leaf2, snowCap, cnt };
+  });
 
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
   const v = new THREE.Vector3(), sc = new THREE.Vector3();
   const col = new THREE.Color();
+  const counters = VARIANTS.map(() => 0);
   for (let i = 0; i < n; i++) {
     const p = spots[i];
-    e.set(0, p.rot, 0); q.setFromEuler(e);
+    e.set(p.tx, p.rot, p.tz); q.setFromEuler(e);
     v.set(p.x, p.y, p.z); sc.set(p.s, p.s * (0.9 + (i % 5) * 0.08), p.s);
     m.compose(v, q, sc);
     trunk.setMatrixAt(i, m);
-    leaf.setMatrixAt(i, m);
-    leaf2.setMatrixAt(i, m);
-    snowCap.setMatrixAt(i, m);
-    col.setHSL(0.35 + ((i % 7) - 3) * 0.012, 0.34, 0.22 + (i % 4) * 0.025);
-    leaf.setColorAt(i, col);
-    leaf2.setColorAt(i, col.clone().offsetHSL(0, 0, 0.04));
+    const vm = variantMeshes[p.v];
+    const slot = counters[p.v]++;
+    vm.leaf.setMatrixAt(slot, m);
+    vm.leaf2.setMatrixAt(slot, m);
+    vm.snowCap.setMatrixAt(slot, m);
+    col.setHSL(VARIANTS[p.v].hue + ((i % 7) - 3) * 0.012, VARIANTS[p.v].sat, VARIANTS[p.v].lit + (i % 4) * 0.02);
+    vm.leaf.setColorAt(slot, col);
+    vm.leaf2.setColorAt(slot, col.clone().offsetHSL(0, 0, 0.04));
   }
-  for (const im of [trunk, leaf, leaf2, snowCap]) im.instanceMatrix.needsUpdate = true;
-  if (leaf.instanceColor) leaf.instanceColor.needsUpdate = true;
-  if (leaf2.instanceColor) leaf2.instanceColor.needsUpdate = true;
-  scene.add(trunk, leaf, leaf2, snowCap);
+  trunk.instanceMatrix.needsUpdate = true;
+  scene.add(trunk);
+  for (const vm of variantMeshes) {
+    for (const im of [vm.leaf, vm.leaf2, vm.snowCap]) {
+      im.instanceMatrix.needsUpdate = true;
+      if (im.instanceColor) im.instanceColor.needsUpdate = true;
+      scene.add(im);
+    }
+  }
+
 }
 
 function buildRocks(scene) {
   const rockGeo = new THREE.DodecahedronGeometry(1.4, 1);
-  const rockMat = new THREE.MeshStandardMaterial({ color: 0x5c6470, roughness: 0.92, flatShading: true });
+  const rockMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, flatShading: true });
+  const capGeo = new THREE.SphereGeometry(1.15, 8, 6);
+  const capMat = new THREE.MeshStandardMaterial({ color: 0xeaf2fb, roughness: 0.9, flatShading: true });
   const spots = [];
   let seed = 98765;
   const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
@@ -494,10 +527,14 @@ function buildRocks(scene) {
   }
   const n = spots.length;
   const im = new THREE.InstancedMesh(rockGeo, rockMat, n);
+  const caps = new THREE.InstancedMesh(capGeo, capMat, n);
   im.castShadow = true;
   im.receiveShadow = true;
+  caps.castShadow = true;
+  caps.receiveShadow = true;
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
   const v = new THREE.Vector3(), sc = new THREE.Vector3();
+  const col = new THREE.Color();
   for (let i = 0; i < n; i++) {
     const p = spots[i];
     e.set(p.rx, p.ry, 0); q.setFromEuler(e);
@@ -505,9 +542,20 @@ function buildRocks(scene) {
     sc.set(p.s * 1.2, p.s * 0.75, p.s);
     m.compose(v, q, sc);
     im.setMatrixAt(i, m);
+    // gray-brown rock color variation
+    col.setHSL(0.58 + (rnd() - 0.5) * 0.05, 0.06 + rnd() * 0.1, 0.32 + rnd() * 0.18);
+    im.setColorAt(i, col);
+    // snow cap perched on the upper face
+    e.set(p.rx * 0.6, p.ry, (rnd() - 0.5) * 0.4); q.setFromEuler(e);
+    v.set(p.x, p.y + p.s * 0.72, p.z);
+    sc.set(p.s * 0.85, p.s * 0.4, p.s * 0.85);
+    m.compose(v, q, sc);
+    caps.setMatrixAt(i, m);
   }
   im.instanceMatrix.needsUpdate = true;
-  scene.add(im);
+  caps.instanceMatrix.needsUpdate = true;
+  if (im.instanceColor) im.instanceColor.needsUpdate = true;
+  scene.add(im, caps);
 }
 
 function buildBaseChalet(scene) {

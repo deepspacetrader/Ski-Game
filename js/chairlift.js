@@ -243,6 +243,7 @@ export class Chairlift {
     this.emptyChair = -1;
     this._paxSaved = 0;
     this._paxCount = new Array(PAX_COLORS.length).fill(0);
+    this._paxTouched = new Array(PAX_COLORS.length).fill(false);
 
     this._m = new THREE.Matrix4();
     this._q = new THREE.Quaternion();
@@ -351,6 +352,7 @@ export class Chairlift {
     const _pp = this._pp || (this._pp = new THREE.Vector3());
     const _cm = this._cm || (this._cm = new THREE.Matrix4());
     this._paxCount.fill(0);
+    this._paxTouched.fill(false);
     const spacingT = CHAIR_SPACING / this.length;
 
     for (let i = 0; i < this.count; i++) {
@@ -364,6 +366,7 @@ export class Chairlift {
 
       const pv = this.paxFlags[i];
       if (pv) {
+        this._paxTouched[pv - 1] = true;
         const slot = this._paxCount[pv - 1]++;
         _pp.set(p.x, p.y + PAX_SEAT_DY, p.z);
         _cm.compose(_pp, this._qUphill, s);
@@ -385,10 +388,16 @@ export class Chairlift {
     for (const im of [this.seatIM, this.backIM, this.mastIM, this.barIM]) {
       im.instanceMatrix.needsUpdate = true;
     }
+    // only upload instance buffers for colorways that actually have passengers this frame
     for (let pi = 0; pi < this.paxParts.length; pi++) {
+      const used = this._paxTouched[pi] ? this._paxCount[pi] : 0;
       for (const part of this.paxParts[pi]) {
-        part.im.count = this._paxCount[pi];
-        part.im.instanceMatrix.needsUpdate = true;
+        if (used === 0) {
+          if (part.im.count !== 0) { part.im.count = 0; part.im.instanceMatrix.needsUpdate = true; }
+        } else {
+          if (part.im.count !== used) part.im.count = used;
+          part.im.instanceMatrix.needsUpdate = true;
+        }
       }
     }
   }

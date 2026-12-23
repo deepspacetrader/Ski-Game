@@ -20,6 +20,8 @@
   #speed::after { content: ''; }
   #time { bottom: 22px; right: 26px; transform: translateY(-38px); font-size: 18px; font-weight: 600; color: #cfe4ff; text-align: right; }
   #trail { top: 16px; right: 26px; font-size: 18px; font-weight: 700; color: #bfe0ff; }
+  #debug { top: 46px; right: 26px; font-size: 12px; font-weight: 600; color: #8fd0ff;
+    font-family: Consolas, 'Courier New', monospace; white-space: pre; text-align: right; }
   #score { top: 16px; left: 50%; transform: translateX(-50%); font-size: 20px; font-weight: 800; color: #ffd34d; }
   #help { bottom: 18px; left: 22px; font-size: 14px; line-height: 1.7; color: #eaf3ff;
     background: rgba(15,40,65,.45); padding: 10px 14px; border-radius: 10px; transition: opacity .3s; }
@@ -51,6 +53,7 @@
 <div id="speed" class="hud">0 km/h</div>
 <div id="time" class="hud"></div>
 <div id="trail" class="hud"></div>
+<div id="debug" class="hud"></div>
 <div id="score" class="hud">Score: 0</div>
 <div id="charge-wrap" class="hud"><div id="charge-fill"></div></div>
 <div id="balance-wrap" class="hud"><div id="balance-marker"></div></div>

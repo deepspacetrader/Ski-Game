@@ -50,6 +50,7 @@ export class Player {
     this.score = 0;
     this.combo = 0;
     this.mult = 1;
+    this.comboTimer = 0;
     this.maxSpeed = 0;
     this._unloadF = 0;
     this._unloadL = 0;
@@ -207,6 +208,7 @@ export class Player {
     this.tricksLanded++;
     this.combo++;
     this.mult = Math.min(1 + this.combo * 0.5, 4);
+    this.comboTimer = 5.0; // must land another trick within 5s to keep the streak
     return gained;
   }
 
@@ -282,6 +284,7 @@ export class Player {
     this.crashCount++;
     this.combo = 0;
     this.mult = 1;
+    this.comboTimer = 0;
     this.charge = 0;
     this.ragdollAge = 0;
     this.getUpPrompt = 0;
@@ -498,6 +501,16 @@ export class Player {
     // ---- ski / air / grind ----
     this._prevY = this.pos.y;
     this.runTime += dt;
+    // combo window: too long without a scored trick and the multiplier drops
+    if (this.comboTimer > 0) {
+      this.comboTimer -= dt;
+      if (this.comboTimer <= 0 && this.mult > 1) {
+        this.combo = 0;
+        this.mult = 1;
+        this.comboTimer = 0;
+        this.lastTrick = 'Combo lost!';
+      }
+    }
     const n = normalAt(this.pos.x, this.pos.z);
     let turnInput = 0;
 

@@ -8,11 +8,12 @@ import { Chairlift } from './chairlift.js';
 import { Park } from './park.js';
 import { NPC } from './actors.js';
 import { SkiAudio } from './audio.js';
+import { Snowfall } from './snow.js';
 
 // ---------- renderer / scene ----------
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 renderer.setSize(innerWidth, innerHeight);
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -24,30 +25,43 @@ scene.fog = new THREE.FogExp2(0xd6e6f5, 0.00062);
 
 const sunDir = new THREE.Vector3(-0.52, 0.72, -0.46).normalize();
 
-// alpine sky dome with subtle sun glow
+// alpine sky dome: gradient + sun glow + drifting cirrus clouds
+let skyMat;
 {
   const geo = new THREE.SphereGeometry(3200, 28, 16);
-  const mat = new THREE.ShaderMaterial({
+  skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
     uniforms: {
-      top: { value: new THREE.Color(0x1e5aa8) },
-      mid: { value: new THREE.Color(0x8ec0e8) },
-      bot: { value: new THREE.Color(0xe6f1fa) },
+      top: { value: new THREE.Color(0x1668b8) },
+      mid: { value: new THREE.Color(0x7ab4e4) },
+      bot: { value: new THREE.Color(0xe8f2fa) },
       sunDir: { value: sunDir },
+      uTime: { value: 0 },
     },
     vertexShader: `varying vec3 vP; void main(){ vP=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`,
-    fragmentShader: `varying vec3 vP; uniform vec3 top,mid,bot,sunDir;
+    fragmentShader: `varying vec3 vP; uniform vec3 top,mid,bot,sunDir; uniform float uTime;
+      float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
+      float vnoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+        return mix(mix(hash(i),hash(i+vec2(1,0)),f.x), mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x), f.y); }
       void main(){
         vec3 d = normalize(vP);
         float h = d.y;
         vec3 c = h>0.12 ? mix(mid,top,smoothstep(0.12,0.72,h)) : mix(bot,mid,smoothstep(-0.08,0.12,h));
+        // thin cirrus band: projected noise on a high-altitude shell
+        if (d.y > 0.05) {
+          vec2 cuv = d.xz / (d.y + 0.35) * 1.4;
+          cuv += vec2(uTime * 0.006, uTime * 0.002);
+          float n = vnoise(cuv * 2.0) * 0.6 + vnoise(cuv * 5.3) * 0.4;
+          float band = smoothstep(0.25, 0.85, n) * smoothstep(0.08, 0.3, d.y) * smoothstep(0.9, 0.45, d.y);
+          c = mix(c, vec3(0.98, 0.99, 1.0), band * 0.4);
+        }
         float sunAmt = max(dot(d, normalize(sunDir)), 0.0);
-        c += vec3(1.0, 0.94, 0.8) * (pow(sunAmt, 16.0) * 0.22 + pow(sunAmt, 380.0) * 0.9);
+        c += vec3(1.0, 0.94, 0.8) * (pow(sunAmt, 16.0) * 0.28 + pow(sunAmt, 380.0) * 1.1);
         gl_FragColor=vec4(c,1.0);
       }`,
   });
-  scene.add(new THREE.Mesh(geo, mat));
+  scene.add(new THREE.Mesh(geo, skyMat));
 }
 
 scene.add(new THREE.HemisphereLight(0xd9ecff, 0xa8c2dc, 0.92));
@@ -71,6 +85,7 @@ buildTerrain(scene);
 const lift = new Chairlift(scene);
 const debris = new DebrisSystem(scene, heightAt);
 const spray = new SnowSpray(scene);
+const snowfall = new Snowfall(scene);
 const tracks = new SkiTracks(scene);
 const park = new Park(scene, lift);
 const audio = new SkiAudio();
@@ -90,16 +105,54 @@ lift.setEmptyChair(playerChair); // the player's chair carries no other passenge
 
 // ---------- NPCs: rival racers on the course + freeriders ----------
 const courseXZ = COURSE.pts.map(p => [p.x, p.z]);
+// freerider routes: random waypoints inside an x-band, spaced ~200m apart downhill.
+// band keeps them in their region; dz/dx jitter keeps turns reasonable.
+// z range spans the full run: just below the top station (-728) to past the bottom (748).
+function freerideRoute(xMin, xMax, top = -730, bottom = 790) {
+  const pts = [];
+  for (let z = top; z <= bottom; z += 190 + Math.random() * 60) {
+    pts.push([xMin + Math.random() * (xMax - xMin), z]);
+  }
+  pts.push([xMin + Math.random() * (xMax - xMin), bottom + 15]);
+  return pts;
+}
 const npcDefs = [
   { r: courseXZ, s0: 35, v: 9, max: 23 },
   { r: courseXZ, s0: 110, v: 10, max: 24 },
   { r: courseXZ, s0: 195, v: 11, max: 25 },
   { r: courseXZ, s0: 290, v: 12, max: 26 },
   { r: courseXZ, s0: 410, v: 12.5, max: 27 },
-  { r: [[-260, -620], [-350, -380], [-310, 0], [-390, 380], [-320, 720], [-300, 782]], s0: 0, v: 10, max: 24 },
-  { r: [[260, -560], [340, -320], [290, 80], [360, 420], [330, 700], [310, 782]], s0: 0, v: 11, max: 25 },
+  // freeriders — randomized paths within their side of the mountain
+  { r: freerideRoute(15, 20), count: 3, v: 10, max: 24 },
+  { r: freerideRoute(20, 30), count: 3, v: 11, max: 25 },
+  { r: freerideRoute(30, 40), count: 3, v: 10.5, max: 25 },
+  { r: freerideRoute(7, 12), count: 3, v: 11, max: 25 },
+  { r: freerideRoute(10, 15), count: 3, v: 10, max: 24 },
 ];
-const npcs = npcDefs.map(nr => new NPC(scene, nr.r, { s0: nr.s0, speed0: nr.v, maxSpeed: nr.max }));
+// Freeriders get `count` NPCs clustered near the top of the route — they
+// descend as a loose group and re-cluster on each lap, keeping the area
+// around the top station populated.
+const npcs = [];
+for (const nr of npcDefs) {
+  if (!nr.count) { npcs.push(new NPC(scene, nr.r, { s0: nr.s0, speed0: nr.v, maxSpeed: nr.max })); continue; }
+  let len = 0;
+  for (let i = 1; i < nr.r.length; i++) {
+    const [ax, az] = nr.r[i - 1], [bx, bz] = nr.r[i];
+    len += Math.hypot(bx - ax, heightAt(bx, bz) - heightAt(ax, az), bz - az);
+  }
+  for (let i = 0; i < nr.count; i++) {
+    const spd = 0.85 + Math.random() * 0.89; // ±15% speed variation per skier
+    // ~5% outliers spawn mid-mountain in the trees instead of the top cluster
+    const outlier = Math.random() < 0.25;
+    npcs.push(new NPC(scene, nr.r, {
+      s0: outlier ? Math.random() * len : Math.random() * 120, // top ~120m of the route
+      speed0: nr.v * spd, maxSpeed: nr.max * spd,
+      sessionTop: outlier ? 0 : 300, // linger/weave in the top 300m near the station
+      weave: 1.2 + Math.random() * 2.6,       // tight carvers ↔ wide turners
+      weaveFreq: 0.7 + Math.random() * 0.8,   // slow rhythm ↔ quick flicks
+    }));
+  }
+}
 const gates = new Gates(scene);
 const slalom = new Slalom(scene);
 window.__game = { player, npcs, lift, gates };
@@ -183,7 +236,12 @@ const $ = id => document.getElementById(id);
 const promptEl = $('prompt'), msgEl = $('msg'), speedEl = $('speed'),
       trailEl = $('trail'), timeEl = $('time'), helpEl = $('help'), scoreEl = $('score'),
       chargeWrap = $('charge-wrap'), chargeFill = $('charge-fill'),
-      balanceWrap = $('balance-wrap'), balanceMarker = $('balance-marker');
+      balanceWrap = $('balance-wrap'), balanceMarker = $('balance-marker'),
+      debugEl = $('debug');
+
+// cache DOM writes — skip textContent/style updates when the value hasn't changed
+const _setText = (el, v) => { if (el.__t !== v) { el.__t = v; el.textContent = v; } };
+const _setStyle = (el, p, v) => { const k = '__' + p; if (el[k] !== v) { el[k] = v; el.style[p] = v; } };
 let msgTimer = 0;
 function showMsg(text, dur = 2.6) {
   msgEl.textContent = text;
@@ -198,6 +256,8 @@ const chairOut = { position: new THREE.Vector3(), quaternion: new THREE.Quaterni
 const seatPos = new THREE.Vector3();
 let ejectSide = 1;
 let racing = false, raceTime = 0, raceDone = false, raceStats = null;
+let raceMisses = 0;          // escalating downhill penalty: nth miss adds n seconds
+let slMisses = 0, slPenalty = 0; // same for slalom (accumulated, added to displayed time)
 const _rv = new THREE.Vector3();
 
 function uploadPlayer() {
@@ -218,7 +278,7 @@ function uploadPlayer() {
 }
 
 function startRace() {
-  racing = true; raceTime = 0;
+  racing = true; raceTime = 0; raceMisses = 0;
   gates.reset();
   gates.startGate.state = 'done';
   if (gates.startArch) gates.startArch.wandOpen = true;
@@ -269,8 +329,10 @@ function tick() {
         showMsg('Free ski complete! Press R to ride again', 4);
       }
     } else if (ev.type === 'miss' && racing) {
+      raceMisses++;
+      raceTime += raceMisses; // 1st miss +1s, 2nd +2s, 3rd +3s...
       audio.playGateMiss();
-      showMsg(`MISSED GATE ${ev.index}!`, 1.4);
+      showMsg(`MISSED GATE ${ev.index}! +${raceMisses}s`, 1.4);
       camShake = Math.max(camShake, 0.25);
     }
   }
@@ -280,17 +342,20 @@ function tick() {
   const slInfo = slalom.update(player.pos, onSkis, dt);
   for (const ev of slInfo.events) {
     if (ev.type === 'slalom-start') {
+      slMisses = 0; slPenalty = 0;
       showMsg('SLALOM! Blue = pass LEFT of flag · Red = pass RIGHT', 3);
     } else if (ev.type === 'slalom-clear') {
       audio.playGateClear();
       showMsg(`Slalom gate ${ev.index + 1}/${slInfo.total} clear!`, 1.1);
     } else if (ev.type === 'slalom-miss') {
+      slMisses++;
+      slPenalty += slMisses; // 1st miss +1s, 2nd +2s, 3rd +3s...
       audio.playGateMiss();
-      showMsg(`Slalom gate ${ev.index + 1} missed — wrong side!`, 1.4);
+      showMsg(`Slalom gate ${ev.index + 1} missed — wrong side! +${slMisses}s`, 1.4);
       camShake = Math.max(camShake, 0.25);
     } else if (ev.type === 'slalom-finish') {
       audio.playFinish();
-      showMsg(`SLALOM FINISH! ${ev.time.toFixed(1)}s · ${ev.cleared}/${ev.total} gates`, 5);
+      showMsg(`SLALOM FINISH! ${(ev.time + slPenalty).toFixed(1)}s · ${ev.cleared}/${ev.total} gates`, 5);
     }
   }
 
@@ -339,6 +404,8 @@ function tick() {
 
   debris.update(dt);
   spray.update(dt);
+  snowfall.update(dt, camera.position);
+  skyMat.uniforms.uTime.value += dt;
 
   // Move sun shadow frustum with the player for crisp local shadows
   sun.target.position.copy(player.pos);
@@ -400,10 +467,10 @@ function tick() {
   camera.updateProjectionMatrix();
 
   // HUD
-  if (msgTimer > 0) { msgTimer -= dt; if (msgTimer <= 0) msgEl.style.opacity = 0; }
+  if (msgTimer > 0) { msgTimer -= dt; if (msgTimer <= 0) _setStyle(msgEl, 'opacity', 0); }
   if (player.state === 'lift') {
-    promptEl.textContent = '';
-    promptEl.style.opacity = 1;
+    _setText(promptEl, '');
+    _setStyle(promptEl, 'opacity', 1);
   // } else if (player.state === 'unload') {
   //   promptEl.textContent = player._unloadF > 0.2 ? 'Ski! A/D to steer toward START!' : 'Keep holding W…';
   //   promptEl.style.opacity = 1;
@@ -411,55 +478,58 @@ function tick() {
   //   promptEl.textContent = 'R — RIDE LIFT UP · ESC — KEEP SKIING';
   //   promptEl.style.opacity = 1;
   } else if (player.state === 'ragdoll') {
-    promptEl.textContent = player.ragdoll && player.ragdoll.settled ? 'PRESS SPACE TO GET UP' : 'CRASHED!';
-    promptEl.style.opacity = 1;
+    _setText(promptEl, player.ragdoll && player.ragdoll.settled ? 'PRESS SPACE TO GET UP' : 'CRASHED!');
+    _setStyle(promptEl, 'opacity', 1);
   } else {
-    promptEl.opacity = 0;
-    promptEl.style.opacity = 0;
+    _setStyle(promptEl, 'opacity', 0);
   }
 
   if (player.charge > 0.02) {
-    chargeWrap.style.opacity = 1;
-    chargeFill.style.height = `${Math.round(player.charge * 100)}%`;
+    _setStyle(chargeWrap, 'opacity', 1);
+    _setStyle(chargeFill, 'height', `${Math.round(player.charge * 100)}%`);
   } else {
-    chargeWrap.style.opacity = 0;
+    _setStyle(chargeWrap, 'opacity', 0);
   }
 
   if (player.state === 'grind') {
-    balanceWrap.style.opacity = 1;
-    balanceMarker.style.left = `${Math.max(3, Math.min(97, 50 + player.balance * 38))}%`;
+    _setStyle(balanceWrap, 'opacity', 1);
+    _setStyle(balanceMarker, 'left', `${Math.max(3, Math.min(97, 50 + player.balance * 38))}%`);
   } else {
-    balanceWrap.style.opacity = 0;
+    _setStyle(balanceWrap, 'opacity', 0);
   }
 
-  scoreEl.textContent = racing
+  _setText(scoreEl, racing
     ? `${raceTime.toFixed(1)}s`
     : (onSkis && slInfo.active && !slInfo.finished)
-      ? `${slInfo.time.toFixed(1)}s`
-      : `Score: ${player.score}${player.mult > 1 ? `  ×${player.mult}` : ''}`;
-  speedEl.textContent = Math.round(speed * 3.6) + ' km/h';
+      ? `${(slInfo.time + slPenalty).toFixed(1)}s`
+      : `Score: ${player.score}${player.mult > 1 ? `  ×${player.mult}` : ''}`);
+  _setText(speedEl, Math.round(speed * 3.6) + ' km/h');
+  _setText(debugEl, `X ${player.pos.x.toFixed(1)}\nY ${player.pos.y.toFixed(1)}\nZ ${player.pos.z.toFixed(1)}`);
   if (racing) {
-    trailEl.textContent = gateInfo.nextIndex === -1
+    _setText(trailEl, gateInfo.nextIndex === -1
       ? `🏁 Finish ahead · ${gateInfo.missed} missed`
-      : `🚩 Gate ${gateInfo.nextIndex}/${gateInfo.total} · missed ${gateInfo.missed}`;
-    timeEl.textContent = ''; // race clock shows top-center in place of score
+      : `🚩 Gate ${gateInfo.nextIndex}/${gateInfo.total} · missed ${gateInfo.missed}`);
+    _setText(timeEl, ''); // race clock shows top-center in place of score
   } else if (onSkis && !raceDone) {
-    trailEl.textContent = '';
-    timeEl.textContent = '';
+    _setText(trailEl, '');
+    _setText(timeEl, '');
   } else if (raceDone && raceStats) {
-    trailEl.textContent = `Race: ${raceStats.cleared}/${raceStats.total} gates · ${raceStats.missed} missed`;
-    timeEl.textContent = raceTime.toFixed(1) + 's';
+    _setText(trailEl, `Race: ${raceStats.cleared}/${raceStats.total} gates · ${raceStats.missed} missed`);
+    _setText(timeEl, raceTime.toFixed(1) + 's');
   } else {
-    trailEl.textContent = '';
-    timeEl.textContent = '';
+    _setText(trailEl, '');
+    _setText(timeEl, '');
   }
   // slalom progress rides along in the top-right readout
+  let trail = trailEl.textContent;
   if (onSkis && slInfo.active && !slInfo.finished) {
-    trailEl.textContent += `${trailEl.textContent ? ' · ' : ''}Slalom gate ${slInfo.next}/${slInfo.total}`;
+    trail += `${trail ? ' · ' : ''}Slalom gate ${slInfo.next}/${slInfo.total}`;
+    _setText(trailEl, trail);
   } else if (onSkis && slInfo.finished) {
-    trailEl.textContent += `${trailEl.textContent ? ' · ' : ''}Slalom ${slInfo.time.toFixed(1)}s`;
+    trail += `${trail ? ' · ' : ''}Slalom ${(slInfo.time + slPenalty).toFixed(1)}s`;
+    _setText(trailEl, trail);
   }
-  helpEl.style.opacity = (!helpHidden && (player.state === 'ski' || player.state === 'air')) ? 0.8 : 0;
+  _setStyle(helpEl, 'opacity', (!helpHidden && (player.state === 'ski' || player.state === 'air')) ? 0.8 : 0);
 
   renderer.render(scene, camera);
 }

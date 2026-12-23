@@ -488,6 +488,12 @@ export class NPC {
     this.speed0 = opts.speed0 ?? 6;
     this.speed = this.speed0;
     this.maxSpeed = opts.maxSpeed ?? 22;
+    // freeriders loiter in the top `sessionTop` meters of their route:
+    // slower speed + wider weave so the top station area stays populated
+    this.sessionTop = opts.sessionTop ?? 0;
+    // per-NPC style: weave amplitude (wide vs tight turns) and rhythm
+    this.weave = opts.weave ?? 2.1;
+    this.weaveFreq = opts.weaveFreq ?? 1;
     this.lat = 0; this.latVel = 0;
     // persistent lane offset: left / center / right of the route
     this.lane = [-10, 0, 10][Math.floor(Math.random() * 3)] + (Math.random() - 0.5) * 5;
@@ -523,10 +529,12 @@ export class NPC {
     let accel = 9.8 * Math.max(grade, -0.05) * 0.75 - 0.35 - this.speed * 0.02;
     if (this.stumble > 0) { this.stumble -= dt; accel = -8; }
     this.speed = Math.max(0, Math.min(this.maxSpeed, this.speed + accel * dt));
+    const inSession = this.sessionTop > 0 && this.s < this.sessionTop;
+    if (inSession) this.speed = Math.min(this.speed, 7);
     this.s += this.speed * dt;
 
-    this.phase += dt * (0.6 + this.speed * 0.05);
-    const targetLat = Math.sin(this.phase) * 2.1;
+    this.phase += dt * (0.6 + this.speed * 0.05) * this.weaveFreq;
+    const targetLat = Math.sin(this.phase) * (inSession ? this.weave * 2.2 : this.weave);
     this.latVel += (targetLat - this.lat) * 4 * dt;
     this.latVel *= 1 - 3 * dt;
     this.lat += this.latVel * dt;
