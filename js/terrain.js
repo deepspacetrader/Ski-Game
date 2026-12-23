@@ -46,7 +46,7 @@ function gauss(x, z, p) {
   return p.a * Math.exp(-(dx * dx + dz * dz) / (p.r * p.r));
 }
 
-function baseHeight(x, z, detail = 1) {
+export function baseHeight(x, z, detail = 1) {
   const t = clamp((z + 800) / 1600, 0, 1);
   // gentle mountain: ~400m at top rolling down to ~12m at base
   let h = 400 * Math.pow(1 - t, 1.02) + 12;
@@ -137,7 +137,7 @@ function connectorMask(x, z) {
   return 1 - smooth(12, 26, d);
 }
 
-function carvedHeight(x, z) {
+export function carvedHeight(x, z) {
   let h = baseHeight(x, z);
   const ci = courseInfoAt(x, z);
   if (ci.mask > 0) {
@@ -173,12 +173,25 @@ function carvedHeight(x, z) {
       }
     }
   }
-  // bottom lift station: wide, smooth, nearly-flat base apron
+  // bottom lift station: wide, smooth apron that follows the mountain —
+  // smoothed natural terrain, or the race corridor where it passes through,
+  // so it blends into the hillside instead of cliff-ing
   const ed = Math.hypot(x / 125, (z - 752) / 115);
   if (ed < 1) {
     const m = 1 - smooth(0.45, 1.0, ed);
-    const apronY = 23 - (z - 740) * 0.045; // gentle ~4.5% runout grade
+    let apronY = baseHeight(x, z, 0.12);
+    if (ci.mask > 0) apronY = apronY * (1 - ci.mask) + ci.y * ci.mask;
     h = h * (1 - m) + apronY * m;
+  }
+  // flat pad under the bottom lift station so the platform sits level
+  const sd = Math.hypot((x - 2.3) / 15, (z - 752) / 13);
+  if (sd < 1) {
+    const m = 1 - smooth(0.55, 1.0, sd);
+    // match the apron target at the station: smoothed terrain, course height inside corridor
+    const cs = courseInfoAt(2.3, 752);
+    let padY = baseHeight(2.3, 752, 0.12);
+    if (cs.mask > 0) padY = padY * (1 - cs.mask) + cs.y * cs.mask;
+    h = h * (1 - m) + padY * m;
   }
   const ts = Math.hypot(x, z + 728);
   if (ts < 55) h = h * (1 - smooth(55, 22, ts)) + baseHeight(0, -728) * smooth(55, 22, ts);

@@ -1,0 +1,17 @@
+{
+  "name": "ski-game",
+  "version": "1.0.0",
+  "description": "",
+  "main": "serve.js",
+  "scripts": {
+    "dev": "bun serve.js",
+    "build": "node build.js",
+    "play": "bun serve.js",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "type": "commonjs",
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

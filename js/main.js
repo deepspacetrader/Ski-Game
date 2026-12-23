@@ -338,19 +338,21 @@ function tick() {
     balanceWrap.style.opacity = 0;
   }
 
-  scoreEl.textContent = `Score: ${player.score}`;
+  scoreEl.textContent = racing
+    ? `${raceTime.toFixed(1)}s`
+    : `Score: ${player.score}${player.mult > 1 ? `  ×${player.mult}` : ''}`;
   speedEl.textContent = Math.round(speed * 3.6) + ' km/h';
   if (racing) {
     trailEl.textContent = gateInfo.nextIndex === -1
       ? `🏁 Finish ahead · ${gateInfo.missed} missed`
       : `🚩 Gate ${gateInfo.nextIndex}/${gateInfo.total} · missed ${gateInfo.missed}`;
-    timeEl.textContent = raceTime.toFixed(1) + 's';
+    timeEl.textContent = ''; // race clock shows top-center in place of score
   } else if (onSkis && !raceDone) {
     trailEl.textContent = 'Free ski — ski through the START arch to race';
     timeEl.textContent = '';
   } else if (raceDone && raceStats) {
     trailEl.textContent = `Race: ${raceStats.cleared}/${raceStats.total} gates · ${raceStats.missed} missed`;
-    timeEl.textContent = '';
+    timeEl.textContent = raceTime.toFixed(1) + 's';
   } else {
     trailEl.textContent = '';
     timeEl.textContent = '';

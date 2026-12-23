@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Powder Line — Three.js Ski Game</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #0b1c2c;
+    font-family: 'Segoe UI', system-ui, sans-serif; }
+  #app, #app canvas { position: absolute; inset: 0; }
+  .hud { position: absolute; color: #fff; pointer-events: none;
+    text-shadow: 0 1px 3px rgba(10,30,50,.7); user-select: none; }
+  #prompt { top: 18%; left: 50%; transform: translateX(-50%);
+    font-size: 26px; font-weight: 800; letter-spacing: 2px; color: #ffd34d;
+    transition: opacity .3s; text-align: center; }
+  #msg { top: 30%; left: 50%; transform: translateX(-50%);
+    font-size: 20px; font-weight: 600; color: #fff; transition: opacity .4s; text-align: center; }
+  #speed { bottom: 22px; right: 26px; font-size: 30px; font-weight: 800; color: #fff; }
+  #speed::after { content: ''; }
+  #time { bottom: 22px; right: 26px; transform: translateY(-38px); font-size: 18px; font-weight: 600; color: #cfe4ff; text-align: right; }
+  #trail { top: 16px; right: 26px; font-size: 18px; font-weight: 700; color: #bfe0ff; }
+  #score { top: 16px; left: 50%; transform: translateX(-50%); font-size: 20px; font-weight: 800; color: #ffd34d; }
+  #help { bottom: 18px; left: 22px; font-size: 14px; line-height: 1.7; color: #eaf3ff;
+    background: rgba(15,40,65,.45); padding: 10px 14px; border-radius: 10px; transition: opacity .3s; }
+  #help b { color: #ffd34d; }
+  #charge-wrap { bottom: calc(32vh - 70px); left: calc(50% + 90px); width: 10px; height: 150px; border-radius: 99px;
+    background: rgba(255,255,255,.22); overflow: hidden; opacity: 0; transition: opacity .15s;
+    display: flex; align-items: flex-end; }
+  #charge-fill { width: 100%; height: 0%; background: linear-gradient(to top, #52b7ff, #ffd34d); }
+  #balance-wrap { bottom: 20vh; left: 50%; transform: translateX(-50%); width: 180px; height: 12px;
+    border-radius: 99px; background: rgba(255,255,255,.16); border: 1px solid rgba(255,255,255,.35);
+    opacity: 0; transition: opacity .2s; }
+  #balance-marker { position: absolute; top: -3px; left: 50%; width: 6px; height: 18px;
+    border-radius: 3px; background: #ffd34d; transform: translateX(-50%);
+    box-shadow: 0 0 6px rgba(255,211,77,.8); }
+  #title { position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; background: rgba(8,20,35,.55);
+    color: #fff; pointer-events: none; }
+  #title h1 { font-size: 52px; letter-spacing: 4px; margin-bottom: 10px; }
+  #title p { font-size: 18px; color: #cfe4ff; margin-bottom: 26px; }
+  #title .keys { font-size: 15px; line-height: 2; color: #eaf3ff;
+    background: rgba(15,40,65,.5); padding: 14px 26px; border-radius: 12px; }
+  #title .keys b { color: #ffd34d; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="prompt" class="hud"></div>
+<div id="msg" class="hud" style="opacity:0"></div>
+<div id="speed" class="hud">0 km/h</div>
+<div id="time" class="hud"></div>
+<div id="trail" class="hud"></div>
+<div id="score" class="hud">Score: 0</div>
+<div id="charge-wrap" class="hud"><div id="charge-fill"></div></div>
+<div id="balance-wrap" class="hud"><div id="balance-marker"></div></div>
+<div id="help" class="hud">
+  <b>W/S</b> ski forward / back &nbsp; <b>A/D</b> carve &nbsp; <b>SPACE</b> hold→release jump &nbsp; <b>M</b> audio<br>
+  Ski through the <b>START</b> arch to begin the race, then carve between the <b>red &amp; blue gates</b> to the finish.<br>
+  Terrain park (left side): <b>half-pipe</b>, <b>12 jumps</b> & grindable <b>rails</b> — hit them fast, <b>SPACE</b> on a rail to hop off · <b>A/D</b> balance while grinding.
+  Air: <b>A/D</b> spin · <b>W</b> frontflip · <b>S</b> backflip · <b>Q/E</b> cork roll · <b>SHIFT</b> nose grab · <b>C</b> tail grab · <b>X</b> ski cross · <b>H</b> hide controls. Crash? <b>SPACE</b>. <b>R</b> restart.
+</div>
+<div id="title">
+  <h1>⛷ POWDER LINE</h1>
+  <p>A Three.js downhill skiing game</p>
+  <div class="keys">
+    <b>W</b> hold to step off the chair · steer with <b>A/D</b> · <b>S</b> ski backwards<br>
+    <b>SPACE</b> hold to charge, release to jump · dodge the other skiers!
+  </div>
+</div>
+<script src="./game.js"></script>
+</body>
+</html>

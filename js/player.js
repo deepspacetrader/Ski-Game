@@ -48,6 +48,8 @@ export class Player {
     this.crashCount = 0;
     this.tricksLanded = 0;
     this.score = 0;
+    this.combo = 0;
+    this.mult = 1;
     this.maxSpeed = 0;
     this._unloadF = 0;
     this._unloadL = 0;
@@ -155,12 +157,22 @@ export class Player {
     }
   }
 
+  // combo multiplier: +0.5x per consecutive scored trick, capped at x4, resets on crash
+  _award(pts) {
+    const gained = Math.round(pts * this.mult);
+    this.score += gained;
+    this.tricksLanded++;
+    this.combo++;
+    this.mult = Math.min(1 + this.combo * 0.5, 4);
+    return gained;
+  }
+
   _endGrind() {
     if (this.grindTime > 0.3) {
       const pts = Math.min(160, 40 + Math.round(this.grindTime * 30));
-      this.tricksLanded++;
-      this.score += pts;
-      this.lastTrick = `50-50 Grind! +${pts} pts`;
+      const m = this.mult;
+      const gained = this._award(pts);
+      this.lastTrick = `50-50 Grind! +${gained} pts${m > 1 ? ` ×${m}` : ''}`;
       if (this.audio) this.audio.playTrick();
     }
     if (this.grind) {
@@ -222,6 +234,8 @@ export class Player {
     this.grind = null; this.grindTime = 0;
     this.switchStance = false;
     this.crashCount++;
+    this.combo = 0;
+    this.mult = 1;
     this.charge = 0;
     this.ragdollAge = 0;
     this.getUpPrompt = 0;
@@ -636,9 +650,9 @@ export class Player {
             if (pts > 0) this.audio.playTrick();
           }
           if (pts > 0) {
-            this.tricksLanded++;
-            this.score += pts;
-            this.lastTrick = `${trickMsg.join(' + ')}! +${pts} pts`;
+            const m = this.mult;
+            const gained = this._award(pts);
+            this.lastTrick = `${trickMsg.join(' + ')}! +${gained} pts${m > 1 ? ` ×${m}` : ''}`;
           }
         }
         this.maxSpeed = Math.max(this.maxSpeed, this.vel.length());
