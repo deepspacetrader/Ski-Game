@@ -434,7 +434,9 @@ function buildTrees(scene) {
     if (rnd() > density * (0.5 + h / 700)) continue;
     const s = 0.7 + rnd() * 0.95;
     spots.push({ x, z, y: h - 0.35, s, rot: rnd() * Math.PI * 2 });
-    trees.push({ x, z, r: 1.25 * s });
+    // collision = trunk only: thin cylinder up to the bottom of the canopy.
+    // The green is skiiable — weave under branches, just don't hit the trunk.
+    trees.push({ x, z, r: 0.45 * s, top: h - 0.35 + 3.3 * s });
   }
 
   const n = spots.length;

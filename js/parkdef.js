@@ -14,7 +14,7 @@ export function parkMask(x, z) {
 }
 
 // long symmetric half-pipe running downhill (+z) through the middle of the park
-export const PIPE = { xc: 205, halfW: 12.1, depth: 4.85, z0: -320, z1: 540 };
+export const PIPE = { xc: 205, halfW: 12.6, depth: 6.4, z0: -320, z1: 540 };
 
 // Returns { mask, delta } where delta is relative to the level pipe rim at baseHeight(PIPE.xc, z)
 export function pipeInfo(x, z) {
@@ -25,7 +25,7 @@ export function pipeInfo(x, z) {
   if (pz <= 0) return { mask: 0, offset: 0 };
   const eu = Math.min(az, 1);
   // Crisp U-shaped snow half-pipe wall profile (narrow flat bottom + steep curved transition walls)
-  const wall = eu < 0.20 ? 0 : Math.pow((eu - 0.20) / 0.80, 2.47);
+  const wall = eu < 0.16 ? 0 : Math.pow((eu - 0.16) / 0.84, 2.9);
   const offset = -PIPE.depth * (1 - wall);
   const mask = pz * (1 - smooth(1.0, 1.35, az));
   return { mask, offset };
@@ -56,7 +56,7 @@ export const JUMPS = [
   { x: 140, z0: 490,  h: 2.0, w: 10, len: 11 },
   { x: 270, z0: 490,  h: 2.3, w: 10, len: 12 },
   // lift-cable step-up kicker near top unload so players can launch directly onto the return cable (x=4.6)
-  { x: 4.6, z0: -696, h: 3.5, w: 6.5, len: 11, isLiftKicker: true },
+  { x: 4.6, z0: -696, h: 5.25, w: 6.5, len: 15, isLiftKicker: true },
 ];
 
 // additive height contribution of all jump kickers at (x, z)

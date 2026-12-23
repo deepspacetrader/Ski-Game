@@ -132,6 +132,24 @@ addEventListener('keydown', e => {
 });
 addEventListener('keyup', e => { keys[e.code] = false; });
 
+// drag-to-orbit camera: hold click + drag to look around, release to return
+let camDragging = false, camMX = 0, camMY = 0;
+let camYaw = 0, camPitch = 0, camYawTgt = 0, camPitchTgt = 0;
+addEventListener('pointerdown', e => {
+  if (e.target !== renderer.domElement) return;
+  camDragging = true; camMX = e.clientX; camMY = e.clientY;
+});
+addEventListener('pointerup', () => {
+  camDragging = false;
+  camYawTgt = 0; camPitchTgt = 0; // ease back to chase cam
+});
+addEventListener('pointermove', e => {
+  if (!camDragging) return;
+  camYawTgt -= (e.clientX - camMX) * 0.0055;
+  camPitchTgt = THREE.MathUtils.clamp(camPitchTgt - (e.clientY - camMY) * 0.004, -0.85, 0.85);
+  camMX = e.clientX; camMY = e.clientY;
+});
+
 const input = () => ({
   f: !!(keys.KeyW || keys.ArrowUp),
   b: !!(keys.KeyS || keys.ArrowDown),
@@ -151,6 +169,11 @@ const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.1, 60
 camera.position.set(0, 30, -680);
 const camPos = new THREE.Vector3(0, 30, -690);
 const camLook = new THREE.Vector3();
+const orbitQ = new THREE.Quaternion();
+const orbitE = new THREE.Euler(0, 0, 0, 'YXZ');
+const orbitPivot = new THREE.Vector3();
+const orbitPos = new THREE.Vector3();
+const orbitLook = new THREE.Vector3();
 let camShake = 0;
 const _fwd = new THREE.Vector3();
 
@@ -343,17 +366,32 @@ function tick() {
   camLook.set(lx, ly, lz);
   camPos.y = Math.max(camPos.y, heightAt(camPos.x, camPos.z) + 1.5);
 
+  // drag orbit: ease yaw/pitch toward drag targets (0 on release), rotate around the look pivot
+  const orbitK = Math.min(1, dt * 9);
+  camYaw += (camYawTgt - camYaw) * orbitK;
+  camPitch += (camPitchTgt - camPitch) * orbitK;
+  let renderPos = camPos, renderLook = camLook;
+  if (Math.abs(camYaw) > 1e-4 || Math.abs(camPitch) > 1e-4) {
+    orbitE.set(camPitch, camYaw, 0);
+    orbitQ.setFromEuler(orbitE);
+    orbitPivot.copy(camLook);
+    orbitPos.copy(camPos).sub(orbitPivot).applyQuaternion(orbitQ).add(orbitPivot);
+    orbitPos.y = Math.max(orbitPos.y, heightAt(orbitPos.x, orbitPos.z) + 1.0);
+    renderPos = orbitPos;
+    renderLook = orbitPivot; // keep looking at the same point — pure orbit
+  }
+
   if (camShake > 0) {
     camShake = Math.max(0, camShake - dt * 2);
     camera.position.set(
-      camPos.x + (Math.random() - 0.5) * camShake,
-      camPos.y + (Math.random() - 0.5) * camShake,
-      camPos.z + (Math.random() - 0.5) * camShake
+      renderPos.x + (Math.random() - 0.5) * camShake,
+      renderPos.y + (Math.random() - 0.5) * camShake,
+      renderPos.z + (Math.random() - 0.5) * camShake
     );
   } else {
-    camera.position.copy(camPos);
+    camera.position.copy(renderPos);
   }
-  camera.lookAt(camLook);
+  camera.lookAt(renderLook);
   const targetFov = 60 + Math.min(speed * 0.48, 15);
   camera.fov += (targetFov - camera.fov) * Math.min(1, dt * 3);
   camera.updateProjectionMatrix();
@@ -403,7 +441,7 @@ function tick() {
       : `🚩 Gate ${gateInfo.nextIndex}/${gateInfo.total} · missed ${gateInfo.missed}`;
     timeEl.textContent = ''; // race clock shows top-center in place of score
   } else if (onSkis && !raceDone) {
-    trailEl.textContent = 'Free ski — ski through the START arch to race';
+    trailEl.textContent = '<— Slalom course & terrain park. Downhill race —>';
     timeEl.textContent = '';
   } else if (raceDone && raceStats) {
     trailEl.textContent = `Race: ${raceStats.cleared}/${raceStats.total} gates · ${raceStats.missed} missed`;
