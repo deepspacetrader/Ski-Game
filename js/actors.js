@@ -3,6 +3,62 @@ import { heightAt, normalAt } from './terrain.js';
 
 const M = (c, r = 0.8, m = 0.0) => new THREE.MeshStandardMaterial({ color: c, roughness: r, metalness: m });
 
+// subtle woven-fabric texture (near-white so it multiplies the material color)
+let _fabricTex = null;
+function fabricTexture() {
+  if (_fabricTex) return _fabricTex;
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#f4f4f4';
+  ctx.fillRect(0, 0, 128, 128);
+  for (let i = 0; i < 3200; i++) {
+    const v = 225 + ((Math.random() * 30) | 0);
+    ctx.fillStyle = `rgb(${v},${v},${v})`;
+    ctx.fillRect(Math.random() * 128, Math.random() * 128, 1.6, 1.6);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(3, 3);
+  _fabricTex = t;
+  return t;
+}
+
+// ski topsheet graphic: gradient base + center stripe + diagonal sweeps
+function skiTopTexture(hex) {
+  const c = document.createElement('canvas');
+  c.width = 128; c.height = 512;
+  const ctx = c.getContext('2d');
+  const base = new THREE.Color(hex);
+  const lite = base.clone().offsetHSL(0, 0.06, 0.10);
+  const dark = base.clone().offsetHSL(0, -0.05, -0.13);
+  const g = ctx.createLinearGradient(0, 0, 128, 0);
+  g.addColorStop(0, '#' + dark.getHexString());
+  g.addColorStop(0.5, '#' + lite.getHexString());
+  g.addColorStop(1, '#' + dark.getHexString());
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 512);
+  // center racing stripe
+  ctx.fillStyle = 'rgba(255,255,255,0.85)';
+  ctx.fillRect(52, 0, 24, 512);
+  // diagonal graphic sweeps
+  ctx.fillStyle = 'rgba(255,255,255,0.14)';
+  for (const off of [26, 96]) {
+    ctx.beginPath();
+    ctx.moveTo(off, 512); ctx.lineTo(off + 24, 512);
+    ctx.lineTo(off - 24, 0); ctx.lineTo(off - 48, 0);
+    ctx.closePath(); ctx.fill();
+  }
+  // subtle top-sheet grain
+  for (let i = 0; i < 420; i++) {
+    ctx.fillStyle = `rgba(255,255,255,${(Math.random() * 0.05).toFixed(3)})`;
+    ctx.fillRect(Math.random() * 128, Math.random() * 512, 2, 9);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
 // Build a stylized but realistic articulated alpine skier. Faces +z.
 // Hierarchy:
 //   group (world pos & yaw heading)
@@ -33,19 +89,29 @@ export function buildSkier(opts = {}) {
   rig.add(body);
 
   const skiMat = M(skiColor, 0.35, 0.15);
+  const skiSideMat = M(new THREE.Color(skiColor).offsetHSL(0, -0.06, -0.09).getHex(), 0.42, 0.2);
+  const skiTopMat = new THREE.MeshStandardMaterial({
+    map: skiTopTexture(skiColor), roughness: 0.28, metalness: 0.18,
+  });
+  const skiEdgeMat = M(0xb9c2cf, 0.25, 0.85);
   const baseMat = M(0x181c22, 0.4, 0.2);
-  const accentMat = M(0xf5f5f5, 0.4);
   const bootMat = M(0x14181f, 0.5, 0.1);
   const buckleMat = M(0xd0d6de, 0.3, 0.7);
 
   function skiWithBoot(x) {
     const g = new THREE.Group();
-    // main camber body
-    const plank = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.022, 1.66), skiMat);
+    // main camber body — textured topsheet on top, dark base below, tinted sides
+    const plank = new THREE.Mesh(
+      new THREE.BoxGeometry(0.095, 0.022, 1.66),
+      [skiSideMat, skiSideMat, skiTopMat, baseMat, skiSideMat, skiSideMat]
+    );
     plank.position.y = 0.025;
-    // racing stripe down center
-    const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.024, 1.56), accentMat);
-    stripe.position.y = 0.026;
+    // metal edges along both sides
+    for (const sx of [-0.0475, 0.0475]) {
+      const edge = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.028, 1.6), skiEdgeMat);
+      edge.position.set(sx, 0.026, 0);
+      g.add(edge);
+    }
     // upturned shovel tip
     const tip1 = new THREE.Mesh(new THREE.BoxGeometry(0.092, 0.02, 0.20), skiMat);
     tip1.position.set(0, 0.048, 0.91);
@@ -73,7 +139,7 @@ export function buildSkier(opts = {}) {
     const strap = new THREE.Mesh(new THREE.BoxGeometry(0.112, 0.028, 0.09), buckleMat);
     strap.position.set(0, 0.27, -0.03);
 
-    g.add(plank, stripe, tip1, tip2, tail, toeBind, heelBind, bootLower, bootCuff, strap);
+    g.add(plank, tip1, tip2, tail, toeBind, heelBind, bootLower, bootCuff, strap);
     g.position.set(x, 0, 0);
     return g;
   }
@@ -84,6 +150,9 @@ export function buildSkier(opts = {}) {
 
   // Articulated legs (thigh + knee + shin) attached to body so crouch & chairlift bend naturally
   const legMat = M(pants, 0.88);
+  const fabric = fabricTexture();
+  legMat.map = fabric; legMat.bumpMap = fabric; legMat.bumpScale = 0.03;
+  legMat.needsUpdate = true;
   function makeLeg(x) {
     const hip = new THREE.Group();
     hip.position.set(x, 0.82, -0.02);
@@ -114,9 +183,32 @@ export function buildSkier(opts = {}) {
   body.add(upperBody);
 
   const jacketMat = M(jacket, 0.82);
-  const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.185, 0.42, 6, 10), jacketMat);
-  torso.position.y = 0.28;
+  jacketMat.map = fabric; jacketMat.bumpMap = fabric; jacketMat.bumpScale = 0.04;
+  jacketMat.needsUpdate = true;
+
+  // tapered jacket silhouette via lathe: flared hem -> chest -> shoulders -> neck
+  const torsoGeo = new THREE.LatheGeometry([
+    new THREE.Vector2(0.145, -0.11), new THREE.Vector2(0.160, -0.04),
+    new THREE.Vector2(0.190, 0.06), new THREE.Vector2(0.208, 0.16),
+    new THREE.Vector2(0.200, 0.28), new THREE.Vector2(0.182, 0.40),
+    new THREE.Vector2(0.152, 0.50), new THREE.Vector2(0.110, 0.58),
+    new THREE.Vector2(0.062, 0.645),
+  ], 14);
+  const torso = new THREE.Mesh(torsoGeo, jacketMat); // profile spans upperBody y -0.11..0.645
   upperBody.add(torso);
+
+  // pelvis block fills the gap between jacket hem and hips
+  const pelvis = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), legMat);
+  pelvis.scale.set(1.15, 0.72, 0.95);
+  pelvis.position.y = -0.02;
+  upperBody.add(pelvis);
+
+  // shoulder caps blend torso into the arms
+  for (const sx of [-0.225, 0.225]) {
+    const sh = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 8), jacketMat);
+    sh.position.set(sx, 0.47, 0);
+    upperBody.add(sh);
+  }
 
   // race bib on chest/back
   const bibMat = M(0xf8fafc, 0.7);
@@ -224,6 +316,10 @@ export class Ragdoll {
       pos.z - lx * sin + lz * cos
     );
 
+    // crash dynamics: inherit ski velocity + air angular momentum, plus per-limb flail,
+    // so every wreck tumbles differently
+    const vel = opts.vel ? opts.vel.clone().multiplyScalar(0.65) : new THREE.Vector3();
+    const om = opts.omega || null;
     const defs = [
       ['head', 0, 1.58, 0.1], ['chest', 0, 1.15, 0], ['pelvis', 0, 0.82, -0.05],
       ['handL', -0.42, 1.0, 0.45], ['handR', 0.42, 1.0, 0.45],
@@ -231,8 +327,29 @@ export class Ragdoll {
       ['footL', -0.16, 0.14, 0.1], ['footR', 0.16, 0.14, 0.1],
     ];
     for (const [name, lx, ly, lz] of defs) {
-      const p = xf(lx, ly, lz);
-      this.particles.push({ name, pos: p, prev: p.clone(), r: name === 'head' ? 0.16 : 0.12 });
+      // jitter the starting posture so crashes don't share the same silhouette
+      const jx = lx + (Math.random() - 0.5) * 0.14;
+      const jy = ly + (Math.random() - 0.5) * 0.1;
+      const jz = lz + (Math.random() - 0.5) * 0.14;
+      const p = xf(jx, jy, jz);
+      let vx = vel.x + (Math.random() - 0.5) * 1.6;
+      let vy = THREE.MathUtils.clamp(vel.y + (Math.random() - 0.5) * 1.0, -3, 2.5);
+      let vz = vel.z + (Math.random() - 0.5) * 1.6;
+      if (om) {
+        // rigid-body spin: v = ω × r about the air pivot (local y = 0.85)
+        const rx = jx, ry = jy - 0.85, rz = jz;
+        const svx = om.y * rz - om.z * ry;
+        const svy = om.z * rx - om.x * rz;
+        const svz = om.x * ry - om.y * rx;
+        vx += svx * cos + svz * sin;
+        vy += svy;
+        vz += -svx * sin + svz * cos;
+      }
+      this.particles.push({
+        name, pos: p,
+        prev: new THREE.Vector3(p.x - vx * 0.016, p.y - vy * 0.016, p.z - vz * 0.016),
+        r: name === 'head' ? 0.16 : 0.12,
+      });
     }
     const P = n => this.particles.find(q => q.name === n);
     const stick = (a, b, stiff = 1) => {
@@ -268,7 +385,30 @@ export class Ragdoll {
       new THREE.MeshStandardMaterial({ color: helmetCol, roughness: 0.45 })
     );
     this.headMesh.castShadow = true;
+    // goggles strapped to the helmet so they tumble with the head
+    const goggles = new THREE.Mesh(
+      new THREE.BoxGeometry(0.2, 0.07, 0.1),
+      new THREE.MeshStandardMaterial({ color: 0xff6b2b, roughness: 0.12, metalness: 0.82 })
+    );
+    goggles.position.set(0, 0.02, 0.13);
+    this.headMesh.add(goggles);
     this.scene.add(this.headMesh);
+
+    // boots + gloves ride their particles so the ragdoll reads as the same skier
+    const bootMat = new THREE.MeshStandardMaterial({ color: 0x14181f, roughness: 0.5, metalness: 0.1 });
+    const gloveMat = new THREE.MeshStandardMaterial({ color: 0x1b2028, roughness: 0.7 });
+    const bootGeo = new THREE.BoxGeometry(0.11, 0.13, 0.3);
+    const gloveGeo = new THREE.SphereGeometry(0.07, 8, 8);
+    this.extras = [];
+    for (const [fname, geo, mat, dy] of [
+      ['footL', bootGeo, bootMat, 0.05], ['footR', bootGeo, bootMat, 0.05],
+      ['handL', gloveGeo, gloveMat, 0], ['handR', gloveGeo, gloveMat, 0],
+    ]) {
+      const m = new THREE.Mesh(geo, mat);
+      m.castShadow = true;
+      this.scene.add(m);
+      this.extras.push({ mesh: m, p: P(fname), dy });
+    }
   }
 
   update(dt, heightAtFn) {
@@ -311,6 +451,10 @@ export class Ragdoll {
       b.mesh.scale.set(1, len, 1);
     }
     this.headMesh.position.copy(this.particles.find(p => p.name === 'head').pos);
+    for (const ex of this.extras) {
+      ex.mesh.position.copy(ex.p.pos);
+      ex.mesh.position.y += ex.dy;
+    }
 
     let speed = 0;
     for (const p of this.particles) speed += p.pos.distanceToSquared(p.prev);
@@ -323,8 +467,10 @@ export class Ragdoll {
   dispose() {
     for (const b of this.bones) this.scene.remove(b.mesh);
     this.scene.remove(this.headMesh);
+    for (const ex of this.extras) this.scene.remove(ex.mesh);
     this.bones = [];
     this.particles = [];
+    this.extras = [];
   }
 }
 
@@ -339,9 +485,12 @@ export class NPC {
     }
     this.length = this.cum[this.cum.length - 1];
     this.s = opts.s0 ?? 0;
-    this.speed = opts.speed0 ?? 6;
+    this.speed0 = opts.speed0 ?? 6;
+    this.speed = this.speed0;
     this.maxSpeed = opts.maxSpeed ?? 22;
     this.lat = 0; this.latVel = 0;
+    // persistent lane offset: left / center / right of the route
+    this.lane = [-10, 0, 10][Math.floor(Math.random() * 3)] + (Math.random() - 0.5) * 5;
     this.phase = Math.random() * 10;
     this.stumble = 0;
     this.finished = false;
@@ -384,8 +533,9 @@ export class NPC {
 
     const pos = this.pointAt(this.s, _pos, _tan);
     const px = -_tan.z, pz = _tan.x;
-    const wx = pos.x + px * this.lat;
-    const wz = pos.z + pz * this.lat;
+    const lane = this.lat + this.lane;
+    const wx = pos.x + px * lane;
+    const wz = pos.z + pz * lane;
     const wy = heightAt(wx, wz);
     this.mesh.position.set(wx, wy, wz);
     const heading = Math.atan2(_tan.x + px * this.latVel * 0.3, _tan.z + pz * this.latVel * 0.3);
@@ -412,7 +562,15 @@ export class NPC {
     this.parts.kneeL.rotation.x = 0.34 + tuck * 1.1;
     this.parts.kneeR.rotation.x = 0.34 + tuck * 1.1;
 
-    if (this.s >= this.length - 1) this.finished = true;
+    if (this.s >= this.length - 1) {
+      // reached the bottom — respawn near the top on a fresh lane instead of vanishing
+      this.s = Math.random() * 50;
+      this.speed = this.speed0;
+      this.lat = 0; this.latVel = 0;
+      this.lane = [-10, 0, 10][Math.floor(Math.random() * 3)] + (Math.random() - 0.5) * 5;
+      this.phase = Math.random() * 10;
+      this.stumble = 0;
+    }
   }
 
   stumbleHit() {

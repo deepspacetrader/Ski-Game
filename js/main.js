@@ -86,6 +86,7 @@ let playerChair = 0, bestZ = 1e9;
     if (d < bestZ) { bestZ = d; playerChair = i; }
   }
 }
+lift.setEmptyChair(playerChair); // the player's chair carries no other passenger
 
 // ---------- NPCs: rival racers on the course + freeriders ----------
 const courseXZ = COURSE.pts.map(p => [p.x, p.z]);
@@ -208,6 +209,7 @@ function uploadPlayer() {
     const d = Math.abs(tr.position.z - 748);
     if (d < best) { best = d; playerChair = i; }
   }
+  lift.setEmptyChair(playerChair);
   player.boardLift();
   racing = false; raceDone = false; raceStats = null;
   gates.reset();
@@ -304,6 +306,7 @@ function tick() {
   // if still seated/unloading at top station, eject
   if ((player.state === 'lift' || player.state === 'unload') && chairOut.position.z < -716) {
     player.stationEject(ejectSide);
+    lift.clearEmptyChair(); // chair is passenger-free again once you step off
     ejectSide *= -1;
     showMsg('Unloaded at top station — ski toward the START arch!', 3);
   }
@@ -441,7 +444,7 @@ function tick() {
       : `🚩 Gate ${gateInfo.nextIndex}/${gateInfo.total} · missed ${gateInfo.missed}`;
     timeEl.textContent = ''; // race clock shows top-center in place of score
   } else if (onSkis && !raceDone) {
-    trailEl.textContent = '<— Slalom course & terrain park. Downhill race —>';
+    trailEl.textContent = '';
     timeEl.textContent = '';
   } else if (raceDone && raceStats) {
     trailEl.textContent = `Race: ${raceStats.cleared}/${raceStats.total} gates · ${raceStats.missed} missed`;

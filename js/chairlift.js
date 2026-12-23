@@ -1,5 +1,6 @@
 import * as THREE from '../vendor/three.module.js';
 import { heightAt, gridHeightAt, solidBoxes } from './terrain.js';
+import { buildSkier } from './actors.js';
 
 const CHAIR_SPACING = 24;
 const LIFT_SPEED = 6.5; // m/s upward
@@ -30,6 +31,57 @@ function buildCableHeights(samples) {
     }
   }
   return ys;
+}
+
+// seated-skier prototype for lift passengers: real skier model, posed on the chair
+function makeSeatedSkierProto(jacket, skiColor) {
+  const sk = buildSkier({ jacket, pants: 0x1c2733, helmet: 0xf5f5f5, skiColor });
+  const P = sk.parts;
+  // thighs forward, shins folded down — classic chairlift seat
+  P.legL.rotation.x = -1.32; P.legR.rotation.x = -1.32;
+  P.kneeL.rotation.x = 1.95; P.kneeR.rotation.x = 1.95;
+  sk.upperBody.rotation.x = 0.16;
+  // arms forward holding poles across the lap
+  P.armL.rotation.set(0.95, 0, -0.28);
+  P.armR.rotation.set(0.95, 0, 0.28);
+  return sk.group;
+}
+
+// extract one material's faces from a multi-material geometry (e.g. ski topsheet box)
+function extractGroup(geo, matIndex) {
+  const g = geo.clone();
+  const grp = geo.groups[matIndex];
+  const src = geo.index;
+  const arr = new (src.array.constructor)(grp.count);
+  for (let i = 0; i < grp.count; i++) arr[i] = src.getX(grp.start + i);
+  g.setIndex(new THREE.BufferAttribute(arr, 1));
+  g.clearGroups();
+  return g;
+}
+
+// turn a posed skier prototype into per-part InstancedMeshes (one per source mesh)
+function instanceSkierParts(root, capacity, scene) {
+  root.updateMatrixWorld(true);
+  const rootInv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const entries = [];
+  const tmp = new THREE.Matrix4();
+  root.traverse(o => {
+    if (!o.isMesh) return;
+    const isArr = Array.isArray(o.material);
+    const mats = isArr ? o.material : [o.material];
+    const geos = isArr ? mats.map((_, mi) => extractGroup(o.geometry, mi)) : [o.geometry];
+    tmp.multiplyMatrices(rootInv, o.matrixWorld);
+    for (let mi = 0; mi < mats.length; mi++) {
+      const im = new THREE.InstancedMesh(geos[mi], mats[mi], capacity);
+      im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      im.castShadow = true;
+      im.receiveShadow = true;
+      im.count = 0;
+      scene.add(im);
+      entries.push({ im, local: tmp.clone() });
+    }
+  });
+  return entries;
 }
 
 export class Chairlift {
@@ -174,30 +226,23 @@ export class Chairlift {
       scene.add(im);
     }
 
-    // Passengers on uphill chairs
-    const bodyGeo = new THREE.CapsuleGeometry(0.22, 0.56, 4, 8);
-    bodyGeo.translate(0, -1.38, 0);
-    const headGeo = new THREE.SphereGeometry(0.15, 8, 8);
-    headGeo.translate(0, -0.88, 0);
-    const pMat = new THREE.MeshStandardMaterial({ roughness: 0.9 });
-    const pMat2 = new THREE.MeshStandardMaterial({ color: 0xf2f2f2, roughness: 0.6 });
-    this.paxBody = new THREE.InstancedMesh(bodyGeo, pMat, n);
-    this.paxHead = new THREE.InstancedMesh(headGeo, pMat2, n);
-    for (const im of [this.paxBody, this.paxHead]) {
-      im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      im.castShadow = true;
-      scene.add(im);
-    }
-    const palette = [0x2e86c1, 0xf39c12, 0x27ae60, 0x8e44ad, 0xe74c3c, 0x16a085];
-    const col = new THREE.Color();
-    this.paxFlags = [];
-    for (let i = 0; i < n; i++) {
-      const has = (i * 7 + 3) % 5 < 3;
-      this.paxFlags.push(has);
-      col.setHex(has ? palette[(i * 13) % palette.length] : 0x000000);
-      this.paxBody.setColorAt(i, col);
-    }
-    if (this.paxBody.instanceColor) this.paxBody.instanceColor.needsUpdate = true;
+    // Passengers: real seated skier models (skis + poles included), instanced per body part.
+    // paxFlags[i] = 0 empty, else 1-based index into paxProtos colorways.
+    const PAX_COLORS = [
+      { jacket: 0x2e86c1, skiColor: 0x2e86c1 },
+      { jacket: 0xf39c12, skiColor: 0xf39c12 },
+      { jacket: 0x27ae60, skiColor: 0x27ae60 },
+      { jacket: 0x8e44ad, skiColor: 0x8e44ad },
+      { jacket: 0xe74c3c, skiColor: 0xe74c3c },
+      { jacket: 0x16a085, skiColor: 0x16a085 },
+    ];
+    this.paxProtos = PAX_COLORS.map(c => makeSeatedSkierProto(c.jacket, c.skiColor));
+    this.paxParts = this.paxProtos.map(p => instanceSkierParts(p, n, scene));
+    this._allPaxIMs = this.paxParts.flat().map(b => b.im);
+    this.paxFlags = new Array(n).fill(0).map((_, i) => ((i * 7 + 3) % 5 < 3) ? 1 + (i % PAX_COLORS.length) : 0);
+    this.emptyChair = -1;
+    this._paxSaved = 0;
+    this._paxCount = new Array(PAX_COLORS.length).fill(0);
 
     this._m = new THREE.Matrix4();
     this._q = new THREE.Quaternion();
@@ -304,6 +349,8 @@ export class Chairlift {
     const m = this._m, p = this._p, s = this._s;
     const _pm = this._pm || (this._pm = new THREE.Matrix4());
     const _pp = this._pp || (this._pp = new THREE.Vector3());
+    const _cm = this._cm || (this._cm = new THREE.Matrix4());
+    this._paxCount.fill(0);
     const spacingT = CHAIR_SPACING / this.length;
 
     for (let i = 0; i < this.count; i++) {
@@ -315,15 +362,15 @@ export class Chairlift {
       this.mastIM.setMatrixAt(i, m);
       this.barIM.setMatrixAt(i, m);
 
-      if (this.paxFlags[i]) {
-        _pp.set(p.x, p.y - 0.58, p.z);
-        _pm.compose(_pp, this._qUphill, s);
-        this.paxBody.setMatrixAt(i, _pm);
-        this.paxHead.setMatrixAt(i, _pm);
-      } else {
-        m.makeScale(0, 0, 0);
-        this.paxBody.setMatrixAt(i, m);
-        this.paxHead.setMatrixAt(i, m);
+      const pv = this.paxFlags[i];
+      if (pv) {
+        const slot = this._paxCount[pv - 1]++;
+        _pp.set(p.x, p.y + PAX_SEAT_DY, p.z);
+        _cm.compose(_pp, this._qUphill, s);
+        for (const part of this.paxParts[pv - 1]) {
+          _pm.multiplyMatrices(_cm, part.local);
+          part.im.setMatrixAt(slot, _pm);
+        }
       }
 
       const tRet = (1 - this.t + i * spacingT) % 1;
@@ -335,10 +382,32 @@ export class Chairlift {
       this.mastIM.setMatrixAt(ri, m);
       this.barIM.setMatrixAt(ri, m);
     }
-    for (const im of [this.seatIM, this.backIM, this.mastIM, this.barIM, this.paxBody, this.paxHead]) {
+    for (const im of [this.seatIM, this.backIM, this.mastIM, this.barIM]) {
       im.instanceMatrix.needsUpdate = true;
+    }
+    for (let pi = 0; pi < this.paxParts.length; pi++) {
+      for (const part of this.paxParts[pi]) {
+        part.im.count = this._paxCount[pi];
+        part.im.instanceMatrix.needsUpdate = true;
+      }
+    }
+  }
+
+  // mark a chair as carrying the player (hides its passenger); restores the previous empty chair
+  setEmptyChair(i) {
+    this.clearEmptyChair();
+    this._paxSaved = this.paxFlags[i];
+    this.paxFlags[i] = 0;
+    this.emptyChair = i;
+  }
+
+  clearEmptyChair() {
+    if (this.emptyChair >= 0) {
+      this.paxFlags[this.emptyChair] = this._paxSaved;
+      this.emptyChair = -1;
     }
   }
 }
 
+const PAX_SEAT_DY = -2.3; // skier origin (ski plane) sits just above the seat deck
 const _cp = new THREE.Vector3(), _cpos = new THREE.Vector3(), _cq = new THREE.Quaternion();

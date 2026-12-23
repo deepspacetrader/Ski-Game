@@ -3,12 +3,12 @@ import { heightAt, normalAt, onCourse, trees, solidBoxes } from './terrain.js';
 import { buildSkier, Ragdoll } from './actors.js';
 import { makeSkiMesh, makePoleMesh } from './props.js';
 
-const G = 18;
+const G = 25;
 
 // air rotation: input accelerates angular velocity toward a target rate,
 // unpowered spin decays exponentially — rotation has momentum
 const ROT_ACCEL = 20;   // rad/s^2
-const ROT_DAMP = 0.35;  // 1/s
+const ROT_DAMP = 0.42;  // 1/s
 function stepRot(vel, target, dt) {
   const d = target - vel;
   const m = ROT_ACCEL * dt;
@@ -24,7 +24,7 @@ export class Player {
     this.tracks = tracks;
     this.audio = audio;
 
-    this.colors = { jacket: 0xd93226, pants: 0x1a222d, helmet: 0xf5f7fa, skiColor: 0xd93226 };
+    this.colors = { jacket: 0xda3b00, pants: 0x1a3330, helmet: 0xffffff, skiColor: 0xd93226 };
     const sk = buildSkier(this.colors);
     this.mesh = sk.group;
     this.slopeGroup = sk.slopeGroup;
@@ -320,7 +320,11 @@ export class Player {
       });
       mesh.quaternion.copy(wq);
     }
-    this.ragdoll = new Ragdoll(this.scene, this.pos, this.heading, this.colors);
+    this.ragdoll = new Ragdoll(this.scene, this.pos, this.heading, {
+      ...this.colors,
+      vel: this.vel,
+      omega: new THREE.Vector3(this.airFlipVel, this.airSpinVel, this.airRollVel),
+    });
     this.mesh.visible = false;
     this.spray.emit(this.pos.x, this.pos.y + 0.5, this.pos.z, 45, 4, 4);
     return cause;
@@ -536,7 +540,7 @@ export class Player {
       let accel = slopeAccel;
       if (input.f || input.s) accel += 1.6;
       if (speed < 2.5 && (input.f || input.s)) accel += 2.6;
-      accel -= 0.34 + speed * speed * 0.0042;
+      accel -= 0.42 + speed * speed * 0.0058;
       // past ~180 km/h drag stiffens sharply — holding extreme speed needs a steep face
       if (speed > 50) accel -= (speed - 50) * 0.30;
       if (input.s) accel -= speed * 0.8;
@@ -588,8 +592,9 @@ export class Player {
       if (!this._waitJumpRelease && input.jumpHeld && speed > 0.5) {
         this.charge = Math.min(1, this.charge + dt / 0.5);
       } else if (!input.jumpHeld && this.charge > 0) {
-        // cap power so max jump height is the same at any speed
-        const power = Math.min((3.8 + this.charge * 4.8) * (1 - Math.min(speed / 39, 1) * 0.3), 7.2);
+        // cap power so max jump height is the same at any speed;
+        // penalty now scales out to ~180 km/h so speed doesn't make pops floaty
+        const power = Math.min((3.8 + this.charge * 4.8) * (1 - Math.min(speed / 50, 1) * 0.5), 7.2);
         this.vel.y = Math.max(this.vel.y, 0) + power;
         this.state = 'air';
         this.charge = 0;
