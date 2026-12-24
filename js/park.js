@@ -1,6 +1,6 @@
 import * as THREE from '../vendor/three.module.js';
-import { heightAt, gridHeightAt, baseHeight } from './terrain.js';
-import { RAILS, JUMPS, PIPE, jumpDelta } from './parkdef.js';
+import { heightAt, gridHeightAt } from './terrain.js';
+import { RAILS, JUMPS, PIPE, PIPE_SEGS, jumpDelta } from './parkdef.js';
 
 const RAIL_W = 0.42;
 const RAIL_T = 0.10;
@@ -119,8 +119,70 @@ export class Park {
     }
   }
 
+  // The pipe channel as long solid segmented wall meshes (shared PIPE_SEGS
+  // layout, same gaps physics uses). Every vertex samples heightAt so the
+  // visual surface IS the collision surface, including along-z terrain slope.
+  _buildPipeWalls(scene) {
+    const COLS = 96;          // samples across the channel + berm approach
+    const ROW = 10;           // samples along z — must be dense: rim height follows terrain
+    const { n: NSEG, gap: GAP, inset } = PIPE_SEGS;
+    const THICK = 2.4;        // solid depth below the riding surface
+    const HALF = PIPE.halfW * 1.68; // cover the full mask fade (az → 1.6)
+    const positions = [], indices = [];
+
+    const zBot = PIPE.z0 + inset, zTop = PIPE.z1 - inset;
+    const SEG = (zTop - zBot - GAP * (NSEG - 1)) / NSEG;
+
+    for (let s = 0; s < NSEG; s++) {
+      const zA = zBot + s * (SEG + GAP);
+      const zB = Math.min(zA + SEG, zTop);
+      const rows = [];
+      for (let zz = zA; zz < zB - 0.01; zz += ROW) rows.push(zz);
+      rows.push(zB);
+      const base = positions.length / 3;
+      const nR = rows.length;
+      // rows × COLS columns; each column = top + bottom vertex
+      for (const zz of rows) {
+        for (let i = 0; i < COLS; i++) {
+          const x = PIPE.xc - HALF + (i / (COLS - 1)) * HALF * 2;
+          const y = heightAt(x, zz) + 0.02;
+          positions.push(x, y, zz, x, y - THICK, zz);
+        }
+      }
+      const at = (row, i, top) => base + (row * COLS + i) * 2 + (top ? 0 : 1);
+      const quad = (a, b, c, d) => indices.push(a, b, c, b, d, c);
+      for (let r = 0; r < nR - 1; r++) {
+        for (let i = 0; i < COLS - 1; i++) {
+          quad(at(r, i, 1), at(r + 1, i, 1), at(r, i + 1, 1), at(r + 1, i + 1, 1)); // top
+          quad(at(r, i, 0), at(r + 1, i, 0), at(r, i + 1, 0), at(r + 1, i + 1, 0)); // bottom
+        }
+        for (const i of [0, COLS - 1]) {
+          quad(at(r, i, 1), at(r, i, 0), at(r + 1, i, 1), at(r + 1, i, 0)); // x-edge skirts
+        }
+      }
+      for (const r of [0, nR - 1]) {
+        for (let i = 0; i < COLS - 1; i++) {
+          quad(at(r, i, 1), at(r, i, 0), at(r, i + 1, 1), at(r, i + 1, 0)); // end curtains
+        }
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0xeef4fc, roughness: 0.92, metalness: 0.02, side: THREE.DoubleSide,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.receiveShadow = true;
+    mesh.castShadow = true;
+    scene.add(mesh);
+  }
+
   _buildHalfPipeVisuals(scene) {
-    // Coping pipes along both top rims of the half-pipe (also grindable!) + blue wall transition lines
+    this._buildPipeWalls(scene);
+    // Coping pipes along both top rims of the half-pipe (visual only — not grindable) + blue wall transition lines
     const copingMat = new THREE.MeshStandardMaterial({ color: 0x2b7de9, roughness: 0.35, metalness: 0.75 });
     const stripeMat = new THREE.MeshStandardMaterial({ color: 0x1e60b8, roughness: 0.85 });
     const copingGeo = new THREE.CylinderGeometry(0.11, 0.11, 1, 8);
@@ -131,23 +193,13 @@ export class Park {
     const dz = (z1 - z0) / segs;
 
     for (const side of [-1, 1]) {
-      const rx = PIPE.xc + side * PIPE.halfW;
+      // sit on the lip crest (~az 0.95, where the physics surface peaks)
+      const rx = PIPE.xc + side * PIPE.halfW * 0.95;
       const railPts = [];
       for (let i = 0; i <= segs; i++) {
         const z = z0 + i * dz;
-        const rimY = baseHeight(PIPE.xc, z, 0.10) + 1.05;
-        railPts.push({ x: rx, y: rimY, z });
+        railPts.push({ x: rx, y: heightAt(rx, z) + 0.08, z });
       }
-      const cum = [0];
-      for (let i = 0; i < railPts.length - 1; i++) {
-        cum.push(cum[i] + Math.hypot(
-          railPts[i + 1].x - railPts[i].x,
-          railPts[i + 1].z - railPts[i].z,
-          railPts[i + 1].y - railPts[i].y
-        ));
-      }
-      this.rails.push({ pts: railPts, cum, total: cum[cum.length - 1], isLiftCable: false });
-
       // Visual coping pipe + lower transition blue stripe
       for (let i = 0; i < railPts.length - 1; i++) {
         const a = railPts[i], b = railPts[i + 1];

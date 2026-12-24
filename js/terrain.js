@@ -1,5 +1,5 @@
 import * as THREE from '../vendor/three.module.js';
-import { parkMask, jumpDelta, pipeInfo, PIPE, slalomMask } from './parkdef.js';
+import { parkMask, jumpDelta, pipeInfo, pipeChannelMask, pipeGapAt, PIPE, slalomMask } from './parkdef.js';
 
 // World bounds: x in [-600,600], z in [-800,800]. Downhill is +z.
 // Camera looks +z, so the player's LEFT is world +x.
@@ -155,17 +155,20 @@ export function carvedBaseHeight(x, z) {
     h += roller * smooth(350, 390, x);
   }
 
-  // terrain park: smooth groomed floor + symmetric level U-shaped half-pipe
+  // terrain park: smooth groomed floor (the half-pipe channel is a separate
+  // segmented mesh in park.js; physics samples it analytically in heightAt)
   const pm = parkMask(x, z);
   if (pm > 0.001) {
     const k = pm * 0.94;
     h = h * (1 - k) + baseHeight(x, z, 0.10) * k;
-    const pi = pipeInfo(x, z);
-    if (pi.mask > 0.001) {
-      const rimY = baseHeight(PIPE.xc, z, 0.10) + 1.0;
-      const surf = rimY + pi.offset;
-      h = h * (1 - pi.mask) + surf * pi.mask;
-    }
+  }
+  // bed the terrain under the pipe channel so the wall mesh isn't buried —
+  // sits ~1m below the pipe floor, hidden inside the solid wall segments
+  const pcm = pipeChannelMask(x, z);
+  if (pcm > 0.001) {
+    const rimY = baseHeight(PIPE.xc, z, 0.10) + 1.0;
+    const bedY = rimY - PIPE.depth - 1.0;
+    h = h * (1 - pcm) + bedY * pcm;
   }
 
   // Wide, gently graded corridor along the chairlift (x around 2.3) — applied after course/park
@@ -273,7 +276,7 @@ export function buildTerrain(scene) {
   const courseCol = new THREE.Color(0xe3edf8);
   const dyeBlueCol = new THREE.Color(0x88b4e3);
   const parkCol = new THREE.Color(0xd3e4f6);
-  const pipeWallCol = new THREE.Color(0xa6c8ea);
+
   const rockCol = new THREE.Color(0x4b5563);
   const c = new THREE.Color();
 
@@ -303,12 +306,6 @@ export function buildTerrain(scene) {
 
       const pm = parkMask(x, z);
       if (pm > 0.05) c.lerp(parkCol, pm * 0.4);
-
-      const pi = pipeInfo(x, z);
-      if (pi.mask > 0.1) {
-        const wallHighlight = smooth(0.3, 1.0, Math.abs(x - PIPE.xc) / PIPE.halfW);
-        c.lerp(pipeWallCol, pi.mask * wallHighlight * 0.55);
-      }
 
       if (ci.seg >= 2 && ci.seg <= SEGS.length - 2) {
         const edgeBand = Math.exp(-Math.pow((ci.d - COURSE.width * 0.56) / 1.8, 2));
@@ -373,7 +370,20 @@ export function gridHeightAt(x, z) {
 }
 
 export function heightAt(x, z) {
-  const base = gridHeightAt(x, z);
+  let base = gridHeightAt(x, z);
+  // Analytic half-pipe surface — the channel is a separate mesh in park.js,
+  // but physics samples the exact profile here (smooth, no grid interpolation)
+  if (x > PIPE.xc - PIPE.halfW * 1.7 && x < PIPE.xc + PIPE.halfW * 1.7 &&
+      z > PIPE.z0 - 50 && z < PIPE.z1 + 50) {
+    const pi = pipeInfo(x, z);
+    // inside a segment gap there is no wall — fall through to the bedded terrain
+    if (pi.mask > 0.001 && !pipeGapAt(z)) {
+      // rim from the raw base height — gridHeightAt returns the bed inside the channel
+      const rimY = baseHeight(PIPE.xc, z, 0.10) + 1.0;
+      const surf = rimY + pi.offset;
+      base = base * (1 - pi.mask) + surf * pi.mask;
+    }
+  }
   // Fast analytical jump height evaluation so kicker lips are razor-sharp
   if (x > -2 && x < 355 && z > -705 && z < 560) {
     return base + jumpDelta(x, z);

@@ -14,21 +14,57 @@ export function parkMask(x, z) {
 }
 
 // long symmetric half-pipe running downhill (+z) through the middle of the park
-export const PIPE = { xc: 205, halfW: 12.6, depth: 6.4, z0: -320, z1: 540 };
+export const PIPE = { xc: 205, halfW: 12.6, depth: 9.0, z0: -220, z1: 340 };
 
 // Returns { mask, delta } where delta is relative to the level pipe rim at baseHeight(PIPE.xc, z)
 export function pipeInfo(x, z) {
   const pu = (x - PIPE.xc) / PIPE.halfW;
   const az = Math.abs(pu);
-  if (az >= 1.35) return { mask: 0, offset: 0 };
+  if (az >= 1.7) return { mask: 0, offset: 0 };
   const pz = smooth(PIPE.z0 - 45, PIPE.z0 + 35, z) * (1 - smooth(PIPE.z1 - 35, PIPE.z1 + 45, z));
   if (pz <= 0) return { mask: 0, offset: 0 };
   const eu = Math.min(az, 1);
-  // Crisp U-shaped snow half-pipe wall profile (narrow flat bottom + steep curved transition walls)
-  const wall = eu < 0.16 ? 0 : Math.pow((eu - 0.16) / 0.84, 2.9);
+  // Segmented pipe wall: smooth arc up the bottom, a steep near-vertical
+  // section, then the lip curls back over the coping ("almost inverted").
+  // wall > 1 lifts the surface above the rim — a formed coping roll.
+  const flat = 0.15; // flat-bottom half-width as a fraction of PIPE.halfW
+  const t = eu <= flat ? 0 : Math.min(1, (eu - flat) / (1 - flat));
+  // smooth convex wall: flat at the bottom, steepening toward a near-vertical
+  // lip, plus a gaussian overshoot bump that forms the coping roll
+  let wall = Math.pow(t, 1.9);
+  wall += 0.22 * Math.exp(-Math.pow((t - 0.93) / 0.055, 2));
   const offset = -PIPE.depth * (1 - wall);
-  const mask = pz * (1 - smooth(1.0, 1.35, az));
+  // mask stays 1 inside the channel, fades out over a wide berm approach (az 1.0→1.6)
+  const mask = pz * (1 - smooth(1.0, 1.6, az));
   return { mask, offset };
+}
+
+// Segment layout for the wall meshes — shared by park.js (geometry) and
+// terrain.js heightAt (physics must skip the pipe surface inside the gaps)
+export const PIPE_SEGS = { n: 4, gap: 0, inset: -45 };
+export function pipeGapAt(z) {
+  const { n, gap, inset } = PIPE_SEGS;
+  const zBot = PIPE.z0 + inset, zTop = PIPE.z1 - inset;
+  const seg = (zTop - zBot - gap * (n - 1)) / n;
+  for (let s = 0; s < n - 1; s++) {
+    const g0 = zBot + s * (seg + gap) + seg;
+    if (z >= g0 && z <= g0 + gap) return true;
+  }
+  return false;
+}
+
+// generous "inside the half-pipe" zone — used to relax landing checks there
+export function inPipeArea(x, z) {
+  return Math.abs(x - PIPE.xc) < PIPE.halfW * 1.8 &&
+    z > PIPE.z0 - 50 && z < PIPE.z1 + 50;
+}
+
+// Narrower mask covering just the channel footprint — used to bed the terrain
+// underneath the pipe so the wall mesh isn't buried by the flat park floor.
+export function pipeChannelMask(x, z) {
+  const az = Math.abs((x - PIPE.xc) / PIPE.halfW);
+  const pz = smooth(PIPE.z0 - 45, PIPE.z0 + 35, z) * (1 - smooth(PIPE.z1 - 35, PIPE.z1 + 45, z));
+  return pz * (1 - smooth(1.0, 1.15, az));
 }
 
 // kickers: ramp starts at z0, lip at z0+len, h = lip height, w = width, len = ramp length

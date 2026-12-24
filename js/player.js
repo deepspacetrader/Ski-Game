@@ -1,5 +1,6 @@
 import * as THREE from '../vendor/three.module.js';
 import { heightAt, normalAt, onCourse, trees, solidBoxes } from './terrain.js';
+import { inPipeArea } from './parkdef.js';
 import { buildSkier, Ragdoll } from './actors.js';
 import { makeSkiMesh, makePoleMesh } from './props.js';
 
@@ -636,7 +637,9 @@ export class Player {
       } else if (!input.jumpHeld && this.charge > 0) {
         // cap power so max jump height is the same at any speed;
         // penalty now scales out to ~180 km/h so speed doesn't make pops floaty
-        const power = Math.min((3.8 + this.charge * 4.8) * (1 - Math.min(speed / 50, 1) * 0.5), 7.2);
+        let power = Math.min((3.8 + this.charge * 4.8) * (1 - Math.min(speed / 50, 1) * 0.5), 7.2);
+        // stronger pop inside the half-pipe so riders can clear the lip
+        if (inPipeArea(this.pos.x, this.pos.z)) power *= 1.35;
         this.vel.y = Math.max(this.vel.y, 0) + power;
         this.state = 'air';
         this.charge = 0;
@@ -685,9 +688,11 @@ export class Player {
       const rollIn = (input.e ? 1 : 0) - (input.q ? 1 : 0);
 
       // angular momentum: releasing keeps spinning, reversing bleeds off velocity first
-      this.airSpinVel = stepRot(this.airSpinVel, spinIn * 7.6, dt);
-      this.airFlipVel = stepRot(this.airFlipVel, (input.f ? 7.4 : 0) - (input.s ? 7.4 : 0), dt);
-      this.airRollVel = stepRot(this.airRollVel, rollIn * 7.0, dt);
+      // half-pipe gets a slight rotation boost so tricks come around faster over the coping
+      const rotBoost = inPipeArea(this.pos.x, this.pos.z) ? 1.25 : 1;
+      this.airSpinVel = stepRot(this.airSpinVel, spinIn * 7.6 * rotBoost, dt);
+      this.airFlipVel = stepRot(this.airFlipVel, ((input.f ? 7.4 : 0) - (input.s ? 7.4 : 0)) * rotBoost, dt);
+      this.airRollVel = stepRot(this.airRollVel, rollIn * 7.0 * rotBoost, dt);
       this.airYaw += this.airSpinVel * dt;
       this.airFlip += this.airFlipVel * dt;
       this.airRoll += this.airRollVel * dt;
@@ -731,7 +736,12 @@ export class Player {
         // at low speed a partial spin shouldn't be fatal — you can just ski out sideways
         const hs = Math.hypot(this.vel.x, this.vel.z);
         const slow = 1 - Math.min(hs / 6, 1); // 1 at a standstill, 0 at 6+ m/s
-        const yawOk = Math.abs(yawRem) < 0.85 + slow * 0.95;
+        // inside the half-pipe, sideways landings get extra tolerance —
+        // riders often run it out across the transition instead of crashing
+        const inPipe = inPipeArea(this.pos.x, this.pos.z);
+        const yawSlack = inPipe ? 0.6 : 0;
+        const axisSlack = inPipe ? 0.7 : 0;
+        const yawOk = Math.abs(yawRem) < 0.85 + slow * 0.95 + yawSlack;
 
         const flips = Math.round(this.airFlip / (Math.PI * 2));
         const rolls = Math.round(this.airRoll / (Math.PI * 2));
@@ -750,7 +760,8 @@ export class Player {
         if (gl > 0.03) {
           const dot = (-gx / gl) * Math.sin(visualLandHeading) + (-gz / gl) * Math.cos(visualLandHeading);
           // slow landings tolerate up to ~160° off-axis; full speed keeps the ~68° limit
-          axisOk = Math.abs(dot) > Math.cos(1.18 + slow * 1.6);
+          // (+extra slack inside the half-pipe)
+          axisOk = Math.abs(dot) > Math.cos(1.18 + slow * 1.6 + axisSlack);
         }
 
         const trickMsg = [];
