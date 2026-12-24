@@ -164,9 +164,9 @@ let jumpPressedFlag = false;
 const titleEl = document.getElementById('title');
 titleEl.style.transition = 'opacity 1.2s';
 const hideTitle = () => { titleEl.style.opacity = 0; setTimeout(() => titleEl.remove(), 1300); };
-setTimeout(hideTitle, 9000);
+setTimeout(hideTitle, (matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window) ? 3500 : 9000);
 addEventListener('keydown', () => { hideTitle(); audio.unlock(); }, { once: true });
-addEventListener('pointerdown', () => audio.unlock(), { once: true });
+addEventListener('pointerdown', () => { audio.unlock(); hideTitle(); }, { once: true });
 
 let helpHidden = false;
 addEventListener('keydown', e => {
@@ -204,12 +204,62 @@ addEventListener('pointermove', e => {
   camMX = e.clientX; camMY = e.clientY;
 });
 
+// ---------- touch controls (joystick + buttons, coarse pointers only) ----------
+const isTouch = matchMedia('(pointer: coarse) and (max-width: 900px)').matches
+  || ('ontouchstart' in window && Math.min(innerWidth, innerHeight) < 900);
+const stick = { x: 0, y: 0 }; // -1..1, y+ = pushed down
+if (isTouch) {
+  document.body.classList.add('touch');
+  const knob = document.getElementById('stick-knob'), base = document.getElementById('stick');
+  const RANGE = 52;
+  let stickId = null;
+  const moveStick = e => {
+    const r = base.getBoundingClientRect();
+    let dx = (e.clientX - (r.left + r.width / 2)) / RANGE;
+    let dy = (e.clientY - (r.top + r.height / 2)) / RANGE;
+    const m = Math.hypot(dx, dy);
+    if (m > 1) { dx /= m; dy /= m; }
+    stick.x = dx; stick.y = dy;
+    knob.style.transform = `translate(calc(-50% + ${dx * RANGE * 0.55}px), calc(-50% + ${dy * RANGE * 0.55}px))`;
+  };
+  const endStick = e => {
+    if (e.pointerId !== stickId) return;
+    stickId = null; stick.x = stick.y = 0;
+    knob.style.transform = 'translate(-50%,-50%)';
+  };
+  base.addEventListener('pointerdown', e => {
+    stickId = e.pointerId; base.setPointerCapture(e.pointerId); moveStick(e);
+  });
+  base.addEventListener('pointermove', e => { if (e.pointerId === stickId) moveStick(e); });
+  base.addEventListener('pointerup', endStick);
+  base.addEventListener('pointercancel', endStick);
+
+  document.querySelectorAll('#tbtns button, #btn-restart').forEach(btn => {
+    const k = btn.dataset.k;
+    const on = e => {
+      e.preventDefault(); audio.unlock();
+      if (k === 'Ride') {
+        if (player.state === 'station') uploadPlayer(); else location.reload();
+        return;
+      }
+      keys[k] = true;
+      if (k === 'Space') jumpPressedFlag = true;
+    };
+    const off = e => { e.preventDefault(); if (k !== 'Ride') keys[k] = false; };
+    btn.addEventListener('pointerdown', on);
+    btn.addEventListener('pointerup', off);
+    btn.addEventListener('pointercancel', off);
+    btn.addEventListener('pointerleave', off);
+  });
+}
+
+const DEAD = 0.35; // joystick deadzone
 const input = () => ({
-  f: !!(keys.KeyW || keys.ArrowUp),
+  f: !!(keys.KeyW || keys.ArrowUp) || stick.y < -DEAD,   // push up = tuck
   b: !!(keys.KeyS || keys.ArrowDown),
-  l: !!(keys.KeyA || keys.ArrowLeft),
-  r: !!(keys.KeyD || keys.ArrowRight),
-  s: !!(keys.KeyS || keys.ArrowDown),
+  l: !!(keys.KeyA || keys.ArrowLeft) || stick.x < -DEAD,
+  r: !!(keys.KeyD || keys.ArrowRight) || stick.x > DEAD,
+  s: !!(keys.KeyS || keys.ArrowDown) || stick.y > DEAD,   // push down = brake/back
   jumpHeld: !!keys.Space,
   jumpPressed: jumpPressedFlag,
   q: !!keys.KeyQ, e: !!keys.KeyE,

@@ -2,13 +2,21 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#1668b8">
+<link rel="manifest" href="./manifest.webmanifest">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Powder Line">
+<link rel="apple-touch-icon" href="./apple-touch-icon.png">
 <title>Powder Line — Three.js Ski Game</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #0b1c2c;
     font-family: 'Segoe UI', system-ui, sans-serif; }
   #app, #app canvas { position: absolute; inset: 0; }
+  #app canvas { touch-action: none; }
   .hud { position: absolute; color: #fff; pointer-events: none;
     text-shadow: 0 1px 3px rgba(10,30,50,.7); user-select: none; }
   #prompt { top: 18%; left: 50%; transform: translateX(-50%);
@@ -26,6 +34,7 @@
   #help { bottom: 18px; left: 22px; font-size: 14px; line-height: 1.7; color: #eaf3ff;
     background: rgba(15,40,65,.45); padding: 10px 14px; border-radius: 10px; transition: opacity .3s; }
   #help b { color: #ffd34d; }
+  body.touch #help { display: none; }
   #charge-wrap { bottom: calc(32vh - 70px); left: calc(50% + 90px); width: 10px; height: 150px; border-radius: 99px;
     background: rgba(255,255,255,.22); overflow: hidden; opacity: 0; transition: opacity .15s;
     display: flex; align-items: flex-end; }
@@ -38,12 +47,38 @@
     box-shadow: 0 0 6px rgba(255,211,77,.8); }
   #title { position: absolute; inset: 0; display: flex; flex-direction: column;
     align-items: center; justify-content: center; background: rgba(8,20,35,.55);
-    color: #fff; pointer-events: none; }
-  #title h1 { font-size: 52px; letter-spacing: 4px; margin-bottom: 10px; }
-  #title p { font-size: 18px; color: #cfe4ff; margin-bottom: 26px; }
-  #title .keys { font-size: 15px; line-height: 2; color: #eaf3ff;
-    background: rgba(15,40,65,.5); padding: 14px 26px; border-radius: 12px; }
+    color: #fff; pointer-events: none; text-align: center; padding: 0 20px; }
+  #title h1 { font-size: clamp(30px, 9vmin, 52px); letter-spacing: 3px; margin-bottom: 10px; }
+  #title p { font-size: clamp(14px, 4vmin, 18px); color: #cfe4ff; margin-bottom: 18px; }
+  #title h3 { font-size: clamp(15px, 4vmin, 20px); color: #ffd34d; margin-bottom: 20px; }
+  #title .keys { font-size: clamp(12px, 3.4vmin, 15px); line-height: 2; color: #eaf3ff;
+    background: rgba(15,40,65,.5); padding: 14px 22px; border-radius: 12px; max-width: 92vw; }
   #title .keys b { color: #ffd34d; }
+  /* touch controls — only shown on coarse-pointer devices */
+  #touch-ui { display: none; }
+  body.touch #touch-ui { display: block; }
+  #stick { position: absolute; left: 22px; bottom: 24px; width: 118px; height: 118px;
+    border-radius: 50%; background: rgba(255,255,255,.08);
+    border: 2px solid rgba(255,255,255,.25); touch-action: none; }
+  #stick-knob { position: absolute; left: 50%; top: 50%; width: 52px; height: 52px;
+    border-radius: 50%; background: rgba(255,255,255,.35);
+    border: 2px solid rgba(255,255,255,.6); transform: translate(-50%,-50%);
+    pointer-events: none; }
+  #tbtns { position: absolute; right: 16px; bottom: 20px; display: flex;
+    flex-direction: column; align-items: flex-end; gap: 10px; touch-action: none; }
+  .trow { display: flex; gap: 10px; }
+  #tbtns button { width: 56px; height: 56px; border-radius: 14px; border: 2px solid rgba(255,255,255,.35);
+    background: rgba(15,40,65,.55); color: #fff; font-size: 15px; font-weight: 800;
+    font-family: inherit; touch-action: none; user-select: none; -webkit-user-select: none; }
+  #tbtns button:active { background: rgba(255,211,77,.45); }
+  #tbtns .jump { width: 128px; height: 62px; font-size: 19px; background: rgba(82,183,255,.4); }
+  #btn-restart { position: absolute; top: 10px; right: 10px; padding: 8px 14px;
+    border-radius: 10px; border: 2px solid rgba(255,255,255,.35);
+    background: rgba(15,40,65,.55); color: #fff; font-size: 13px; font-weight: 800;
+    font-family: inherit; touch-action: none; user-select: none; -webkit-user-select: none; }
+  #btn-restart:active { background: rgba(255,211,77,.45); }
+  body.touch #debug { display: none; }
+  body.touch #trail { top: 48px; }
 </style>
 </head>
 <body>
@@ -57,6 +92,19 @@
 <div id="score" class="hud">Score: 0</div>
 <div id="charge-wrap" class="hud"><div id="charge-fill"></div></div>
 <div id="balance-wrap" class="hud"><div id="balance-marker"></div></div>
+<div id="touch-ui">
+  <button id="btn-restart" data-k="Ride">RESTART</button>
+  <div id="stick"><div id="stick-knob"></div></div>
+  <div id="tbtns">
+    <div class="trow">
+      <button data-k="KeyQ">L</button><button data-k="KeyE">R</button><button data-k="KeyX">X</button>
+    </div>
+    <div class="trow">
+      <button data-k="ShiftLeft">NOS</button><button data-k="KeyC">TAIL</button>
+      <button data-k="Space" class="jump">JUMP</button>
+    </div>
+  </div>
+</div>
 <div id="help" class="hud">
   <b>W/S</b> ski forward / back &nbsp; <b>A/D</b> carve &nbsp; <b>SPACE</b> hold→release jump &nbsp; <b>M</b> audio<br>
   <!-- Ski through the <b>START</b> arch to begin the race, then carve between the <b>red &amp; blue gates</b> to the finish.<br> -->

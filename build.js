@@ -20,8 +20,14 @@ esbuild.buildSync({
 let html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 html = html.replace(
   '<script type="module" src="./js/main.js"></script>',
-  '<script src="./game.js"></script>'
+  `<script src="./game.js?v=${Date.now()}"></script>`
 );
 fs.writeFileSync(path.join(dist, 'index.html'), html);
+
+// PWA assets — manifest + icons must ship alongside index.html
+for (const f of ['manifest.webmanifest', 'icon-192.png', 'icon-512.png',
+                 'icon-maskable-512.png', 'apple-touch-icon.png']) {
+  fs.copyFileSync(path.join(root, f), path.join(dist, f));
+}
 
 console.log('Built dist/ — open dist/index.html directly in a browser.');

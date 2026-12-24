@@ -11,3 +11,6 @@ dist/index.html
 .firebaserc
 firebase.json
 skills-lock.json
+hosting.*
+dist/game.js
+dist/index.html
