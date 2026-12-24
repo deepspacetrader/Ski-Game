@@ -419,6 +419,35 @@ export class Player {
     this.vel.set(0, 0, 0);
   }
 
+  // full in-game restart: wipe run state and put the skier back on the lift.
+  // works from any state (ragdoll, air, station, mid-run) — no page reload.
+  resetRun() {
+    if (this.ragdoll) { this.ragdoll.dispose(); this.ragdoll = null; }
+    this.mesh.visible = true;
+    this.state = 'lift';
+    this.finished = false;
+    this.runTime = 0;
+    this.score = 0; this.combo = 0; this.mult = 1; this.comboTimer = 0;
+    this.tricksLanded = 0; this.maxSpeed = 0; this.crashCount = 0;
+    this.charge = 0; this.balance = 0;
+    this.vel.set(0, 0, 0);
+    this.grind = null; this.grindTime = 0; this.grindCooldown = 0;
+    this.airYaw = 0; this.airFlip = 0; this.airRoll = 0;
+    this.airSpinVel = 0; this.airFlipVel = 0; this.airRollVel = 0; this.airTime = 0;
+    this.tailGrabTime = 0; this.noseGrabTime = 0; this.crossTime = 0;
+    this.tailGrabbed = false; this.noseGrabbed = false; this.crossGrabbed = false;
+    this.switchStance = false;
+    this.heading = Math.PI;
+    this.ragdollAge = 0; this.getUpPrompt = 0;
+    this._clearedTowers.clear();
+    this._waitJumpRelease = true;
+    this.lastTrick = null;
+    this.anim.lean = 0; this.anim.leanV = 0;
+    this.anim.crouch = 0; this.anim.crouchV = 0;
+    this.anim.tailGrab = 0; this.anim.noseGrab = 0; this.anim.cross = 0;
+    if (this.audio) this.audio.updateContinuous(0, 0, false);
+  }
+
   stationEject(side = 1) {
     this.state = 'ski';
     this.pos.set(side * 5.5, 0, -714);

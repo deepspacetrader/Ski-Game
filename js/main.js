@@ -174,10 +174,7 @@ addEventListener('keydown', e => {
   keys[e.code] = true;
   if (e.code === 'Space') jumpPressedFlag = true;
   if (e.code === 'KeyH') helpHidden = !helpHidden;
-  if (e.code === 'KeyR') {
-    if (player.state === 'station') uploadPlayer();
-    else location.reload();
-  }
+  if (e.code === 'KeyR') restartGame();
   if (e.code === 'Escape' && player.state === 'station') player.resumeStation();
   if (e.code === 'KeyM') {
     const m = audio.toggleMute();
@@ -238,10 +235,7 @@ if (isTouch) {
     const k = btn.dataset.k;
     const on = e => {
       e.preventDefault(); audio.unlock();
-      if (k === 'Ride') {
-        if (player.state === 'station') uploadPlayer(); else location.reload();
-        return;
-      }
+      if (k === 'Ride') { restartGame(); return; }
       keys[k] = true;
       if (k === 'Space') jumpPressedFlag = true;
     };
@@ -310,21 +304,25 @@ let raceMisses = 0;          // escalating downhill penalty: nth miss adds n sec
 let slMisses = 0, slPenalty = 0; // same for slalom (accumulated, added to displayed time)
 const _rv = new THREE.Vector3();
 
-function uploadPlayer() {
-  // board the chair nearest the bottom station
-  let best = 1e9;
+function restartGame() {
+  // same spawn as a fresh page load: lift at its initial phase, player on the
+  // chair nearest the top station (short ride to the unload point)
+  lift.t = 0.5;
+  let bestZ = 1e9;
   const tr = { position: new THREE.Vector3(), quaternion: new THREE.Quaternion() };
   for (let i = 0; i < lift.count; i++) {
     lift.chairTransform(i, tr);
-    const d = Math.abs(tr.position.z - 748);
-    if (d < best) { best = d; playerChair = i; }
+    const d = Math.abs(tr.position.z - (-715));
+    if (d < bestZ) { bestZ = d; playerChair = i; }
   }
   lift.setEmptyChair(playerChair);
-  player.boardLift();
+  player.resetRun(); // wipes run state and puts the skier on the lift — works from any state
   racing = false; raceDone = false; raceStats = null;
+  raceTime = 0; raceMisses = 0; slMisses = 0; slPenalty = 0;
   gates.reset();
   slalom.reset();
-  showMsg('Upload! Enjoy the ride.', 2);
+  camYaw = 0; camPitch = 0; camYawTgt = 0; camPitchTgt = 0;
+  showMsg('Back to the lift — have another run!', 2.5);
 }
 
 function startRace() {
